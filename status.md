@@ -7,4 +7,8 @@
 - [x] data/validation.py: raport walidacji OHLCV + testy
 - [x] scripts/fetch_data.py: pobranie i raport całego uniwersum
 - [x] pytest zielony
+- [x] fix: end inclusive w YFinanceProvider (yfinance ma end wyłączający)
+- [x] fix: cache pamięta first_available (sidecar JSON), koniec z ponownym odpytywaniem o zakres przed inception
+- [x] uniwersum domknięte: 11 tickerów (usunięto VUAA.L, MEUD.PA; dodano IMEU.L)
+- [x] scripts/fetch_data.py uruchomiony 2x - drugi przebieg zero zapytań sieciowych
 ## Blockery: brak
