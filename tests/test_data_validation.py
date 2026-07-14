@@ -1,0 +1,85 @@
+"""Testy walidacji OHLCV - po jednym przypadku na każdy typ błędu."""
+
+import pandas as pd
+
+from data.validation import validate_ohlcv
+
+
+def _valid_frame() -> pd.DataFrame:
+    idx = pd.date_range("2024-01-01", periods=5, freq="D", tz="UTC")
+    return pd.DataFrame(
+        {
+            "open": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "high": [1.1, 2.1, 3.1, 4.1, 5.1],
+            "low": [0.9, 1.9, 2.9, 3.9, 4.9],
+            "close": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "volume": [100, 200, 300, 400, 500],
+        },
+        index=idx,
+    )
+
+
+def test_validate_ohlcv_poprawne_dane_brak_bledow() -> None:
+    report = validate_ohlcv(_valid_frame())
+    assert report.is_valid
+
+
+def test_validate_ohlcv_wykrywa_duplikaty_indeksu() -> None:
+    df = pd.concat([_valid_frame(), _valid_frame().iloc[[0]]])
+
+    report = validate_ohlcv(df)
+
+    assert len(report.duplicate_dates) == 1
+    assert not report.is_valid
+
+
+def test_validate_ohlcv_wykrywa_luke_powyzej_5_dni() -> None:
+    df = _valid_frame()
+    new_index = df.index.to_list()
+    new_index[-1] = new_index[-1] + pd.Timedelta(days=10)
+    df.index = pd.DatetimeIndex(new_index)
+
+    report = validate_ohlcv(df)
+
+    assert len(report.gaps) == 1
+    assert not report.is_valid
+
+
+def test_validate_ohlcv_nie_zglasza_luki_ponizej_progu() -> None:
+    df = _valid_frame()
+    new_index = df.index.to_list()
+    new_index[-1] = new_index[-1] + pd.Timedelta(days=2)
+    df.index = pd.DatetimeIndex(new_index)
+
+    report = validate_ohlcv(df)
+
+    assert report.gaps == []
+
+
+def test_validate_ohlcv_wykrywa_wartosci_niedodatnie() -> None:
+    df = _valid_frame()
+    df.loc[df.index[0], "close"] = -1.0
+
+    report = validate_ohlcv(df)
+
+    assert (df.index[0], "close") in report.non_positive_values
+    assert not report.is_valid
+
+
+def test_validate_ohlcv_wykrywa_high_mniejsze_od_low() -> None:
+    df = _valid_frame()
+    df.loc[df.index[0], "high"] = 0.1
+
+    report = validate_ohlcv(df)
+
+    assert df.index[0] in report.high_lt_low
+    assert not report.is_valid
+
+
+def test_validate_ohlcv_wykrywa_brakujace_kolumny() -> None:
+    df = _valid_frame().drop(columns=["volume"])
+
+    report = validate_ohlcv(df)
+
+    assert report.missing_columns == ["volume"]
+    assert not report.is_valid

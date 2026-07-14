@@ -1,0 +1,74 @@
+"""Walidacja OHLCV - zwraca raport, nigdy nie podnosi wyjątku."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import pandas as pd
+
+REQUIRED_COLUMNS = ["open", "high", "low", "close", "volume"]
+MAX_GAP_DAYS = 5
+
+
+@dataclass
+class ValidationReport:
+    """Wynik walidacji jednej serii OHLCV."""
+
+    symbol: str
+    duplicate_dates: list[pd.Timestamp] = field(default_factory=list)
+    gaps: list[tuple[pd.Timestamp, pd.Timestamp]] = field(default_factory=list)
+    non_positive_values: list[tuple[pd.Timestamp, str]] = field(default_factory=list)
+    high_lt_low: list[pd.Timestamp] = field(default_factory=list)
+    missing_columns: list[str] = field(default_factory=list)
+
+    @property
+    def is_valid(self) -> bool:
+        """True, gdy żaden z problemów nie został wykryty."""
+        return not (
+            self.duplicate_dates
+            or self.gaps
+            or self.non_positive_values
+            or self.high_lt_low
+            or self.missing_columns
+        )
+
+
+def _find_gaps(index: pd.DatetimeIndex) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Zwraca pary (przed, po) dla luk kalendarzowych > MAX_GAP_DAYS dni."""
+    if len(index) < 2:
+        return []
+
+    sorted_index = index.sort_values()
+    deltas = sorted_index[1:] - sorted_index[:-1]
+    gap_mask = deltas > pd.Timedelta(days=MAX_GAP_DAYS)
+    return [
+        (sorted_index[i], sorted_index[i + 1])
+        for i in range(len(deltas))
+        if gap_mask[i]
+    ]
+
+
+def validate_ohlcv(df: pd.DataFrame, symbol: str = "") -> ValidationReport:
+    """Waliduje serię OHLCV i zwraca raport wykrytych problemów (nie zgłasza wyjątku)."""
+    missing_columns = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    if missing_columns:
+        return ValidationReport(symbol=symbol, missing_columns=missing_columns)
+
+    duplicate_dates = df.index[df.index.duplicated(keep=False)].unique().tolist()
+    gaps = _find_gaps(df.index)
+
+    non_positive_values = [
+        (ts, col)
+        for col in REQUIRED_COLUMNS
+        for ts in df.index[df[col] <= 0]
+    ]
+
+    high_lt_low = df.index[df["high"] < df["low"]].tolist()
+
+    return ValidationReport(
+        symbol=symbol,
+        duplicate_dates=duplicate_dates,
+        gaps=gaps,
+        non_positive_values=non_positive_values,
+        high_lt_low=high_lt_low,
+    )
