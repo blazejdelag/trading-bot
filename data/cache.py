@@ -74,20 +74,24 @@ def _missing_ranges(
     start: date,
     end: date,
 ) -> list[tuple[str, date, date]]:
-    """Wyznacza brakujące zakresy jako (kierunek, start, end); kierunek: 'before' albo 'after'.
+    """Wyznacza brakujące zakresy jako (kierunek, start, end); kierunek: 'probe' albo 'after'.
 
-    Zakres 'before' nie jest generowany, gdy first_available jest już znany -
-    to potwierdzony początek historii tickera, nie ma sensu dopytywać wcześniej.
+    'probe' to zapytanie o CAŁY żądany zakres [start, end], używane gdy first_available
+    jest nieznany - tylko niepusta odpowiedź zaczynająca się później niż start jest
+    dowodem na faktyczny początek historii (pusty wynik nigdy nie jest takim dowodem,
+    bo jest nieodróżnialny od błędu sieci/rate-limitu). Gdy first_available jest już
+    znany, dociągamy tylko brakujący koniec ('after') - nie ma sensu dopytywać wcześniej.
     """
     if cached_start is None or cached_end is None:
-        return [("before", start, end)]
+        return [("probe", start, end)]
 
-    ranges: list[tuple[str, date, date]] = []
-    if start < cached_start and first_available is None:
-        ranges.append(("before", start, cached_start - timedelta(days=1)))
+    if first_available is None and start < cached_start:
+        return [("probe", start, end)]
+
     if end > cached_end:
-        ranges.append(("after", cached_end + timedelta(days=1), end))
-    return ranges
+        return [("after", cached_end + timedelta(days=1), end)]
+
+    return []
 
 
 def fetch_with_cache(
@@ -113,12 +117,8 @@ def fetch_with_cache(
         df = provider.get_ohlcv(symbol, timeframe, s, e)
         fetched_parts.append(df)
 
-        if direction != "before" or meta.first_available is not None:
-            continue
-        if df.empty:
-            if cached_start is not None:
-                meta.first_available = cached_start
-        elif df.index.min().date() > s:
+        is_proof = direction == "probe" and not df.empty and df.index.min().date() > s
+        if is_proof and meta.first_available is None:
             meta.first_available = df.index.min().date()
 
     existing = [cached] if has_cache else []

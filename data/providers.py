@@ -41,7 +41,12 @@ class YFinanceProvider:
     """Provider OHLCV z Yahoo Finance, ceny skorygowane (auto_adjust=True)."""
 
     def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
-        """Zwraca OHLCV dla symbolu w zadanym zakresie dat wg kontraktu z docs/interfaces.md."""
+        """Zwraca OHLCV dla symbolu w zadanym zakresie dat wg kontraktu z docs/interfaces.md.
+
+        Pusty DataFrame oznacza brak danych z nieznanego powodu - może to być
+        brak historii przed inception tickera, ale równie dobrze błąd sieci
+        albo rate-limit Yahoo. To NIE jest potwierdzenie, że historia nie istnieje.
+        """
         interval = _map_timeframe(timeframe)
         raw = yf.download(
             tickers=symbol,
