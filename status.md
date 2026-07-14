@@ -14,4 +14,20 @@
 - [x] fix: first_available zapisywany wyłącznie na podstawie dowodu pozytywnego (nigdy z pustego wyniku)
 - [x] weryfikacja od zera: usunięto data/cache/, 2x fetch_data.py - drugi przebieg zero zapytań/komunikatów
 - [x] tag stage-1-data
+## Etap: 2 — Wskaźniki
+### Szkielet + testy (CC)
+- [x] zależność pandas-ta (dev/test-only, uv - numpy dociągnięty w dół do 2.2.6 dla zgodności z numba)
+- [x] indicators/core.py: sygnatury + docstringi (wzór słownie, konwencje, warm-up) dla sma/ema/rsi/macd/atr/adx/bollinger, ciała raise NotImplementedError
+- [x] tests/test_indicators.py: 26 testów (a: zgodność z pandas-ta x7, b: właściwości x5, c: look-ahead x7, d: brzegi x7)
+- [x] dane testowe: CSPX.L z cache od świecy 600 (~2013-01) - wcześniejsza historia to zero-volume/flat-price tuż po debiucie, psuje zbieżność rekurencji Wildera
+- [x] test suite zweryfikowany end-to-end tymczasową implementacją referencyjną (podmieniona i wycofana) - wszystkie 26 testów przechodzi na poprawnej implementacji
+- [x] pytest: test_indicators.py czerwony (NotImplementedError, 26/26) - oczekiwane; pozostałe moduły zielone (25/25)
+### Implementacje (użytkownik)
+- [ ] sma()
+- [ ] ema()
+- [ ] rsi()
+- [ ] macd()
+- [ ] atr()
+- [ ] adx()
+- [ ] bollinger()
 ## Blockery: brak
