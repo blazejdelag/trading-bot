@@ -1,8 +1,10 @@
 # Status
-## Etap: 0 — Fundament
-- [x] repo + .gitignore + pierwszy commit
-- [x] struktura pakietów + pyproject (uv) + venv
-- [x] pliki sterujące (CLAUDE.md, roadmap, interfaces)
-- [x] config/settings.yaml + loader + testy
-- [x] pytest zielony
+## Etap: 1 — Dane
+- [ ] zależności yfinance, pyarrow (uv)
+- [ ] config/settings.yaml: uniwersum 12 ETF UCITS
+- [ ] data/providers.py: DataProvider + YFinanceProvider + testy kontraktu
+- [ ] data/cache.py: cache Parquet z częściowym dociąganiem + testy
+- [ ] data/validation.py: raport walidacji OHLCV + testy
+- [ ] scripts/fetch_data.py: pobranie i raport całego uniwersum
+- [ ] pytest zielony
 ## Blockery: brak
