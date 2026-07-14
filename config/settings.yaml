@@ -1,6 +1,18 @@
 timeframe: "1d"
 
-universe: []  # TODO Etap 1
+universe:
+  - CSPX.L
+  - IWDA.L
+  - CNDX.L
+  - VUAA.L
+  - EIMI.L
+  - SJPA.L
+  - MEUD.PA
+  - IBTS.L
+  - IBTM.L
+  - IDTL.L
+  - AGGU.L
+  - IGLN.L
 
 risk:
   max_position_pct: 10

@@ -13,7 +13,8 @@ def test_load_settings_wczytuje_poprawny_plik() -> None:
     settings = load_settings(SETTINGS_PATH)
 
     assert settings["timeframe"] == "1d"
-    assert settings["universe"] == []
+    assert isinstance(settings["universe"], list)
+    assert len(settings["universe"]) == 12
     assert settings["cache_dir"] == "data/cache"
     assert settings["risk"]["max_position_pct"] == 10
     assert settings["risk"]["max_open_positions"] == 8
