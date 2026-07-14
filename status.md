@@ -11,4 +11,7 @@
 - [x] fix: cache pamięta first_available (sidecar JSON), koniec z ponownym odpytywaniem o zakres przed inception
 - [x] uniwersum domknięte: 11 tickerów (usunięto VUAA.L, MEUD.PA; dodano IMEU.L)
 - [x] scripts/fetch_data.py uruchomiony 2x - drugi przebieg zero zapytań sieciowych
+- [x] fix: first_available zapisywany wyłącznie na podstawie dowodu pozytywnego (nigdy z pustego wyniku)
+- [x] weryfikacja od zera: usunięto data/cache/, 2x fetch_data.py - drugi przebieg zero zapytań/komunikatów
+- [x] tag stage-1-data
 ## Blockery: brak
