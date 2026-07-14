@@ -1,0 +1,11 @@
+timeframe: "1d"
+
+universe: []  # TODO Etap 1
+
+risk:
+  max_position_pct: 10
+  max_open_positions: 8
+  daily_loss_limit_pct: 2.0
+  kill_switch_drawdown_pct: 15.0
+
+cache_dir: "data/cache"
