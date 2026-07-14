@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Sekrety
+.env
+
+# Dane
+data/cache/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Edytor
+.vscode/
