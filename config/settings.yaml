@@ -11,6 +11,7 @@ universe:
   - IDTL.L
   - AGGU.L
   - IGLN.L
+  - IMEU.L
 
 risk:
   max_position_pct: 10

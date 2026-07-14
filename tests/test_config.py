@@ -14,7 +14,7 @@ def test_load_settings_wczytuje_poprawny_plik() -> None:
 
     assert settings["timeframe"] == "1d"
     assert isinstance(settings["universe"], list)
-    assert len(settings["universe"]) == 10
+    assert len(settings["universe"]) == 11
     assert settings["cache_dir"] == "data/cache"
     assert settings["risk"]["max_position_pct"] == 10
     assert settings["risk"]["max_open_positions"] == 8
