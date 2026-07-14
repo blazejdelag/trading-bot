@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Protocol
 
 import pandas as pd
@@ -46,7 +46,7 @@ class YFinanceProvider:
         raw = yf.download(
             tickers=symbol,
             start=start,
-            end=end,
+            end=end + timedelta(days=1),  # yfinance ma end wyłączający, nasz kontrakt jest inclusive
             interval=interval,
             auto_adjust=True,
             progress=False,

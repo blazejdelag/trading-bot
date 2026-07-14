@@ -1,6 +1,6 @@
 """Testy kontraktu DataProvider / YFinanceProvider (bez sieci, yf.download zamockowany)."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -32,6 +32,28 @@ class _FakeDownload:
     def __call__(self, **kwargs: object) -> pd.DataFrame:
         self.calls.append(kwargs)
         return self._frame
+
+
+class _RealisticFakeDownload:
+    """Emuluje realną semantykę yfinance: parametr end jest wyłączający."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs: object) -> pd.DataFrame:
+        self.calls.append(kwargs)
+        idx = pd.date_range(kwargs["start"], kwargs["end"], freq="D", inclusive="left")
+        n = len(idx)
+        return pd.DataFrame(
+            {
+                "Open": range(n),
+                "High": range(n),
+                "Low": range(n),
+                "Close": range(n),
+                "Volume": range(n),
+            },
+            index=idx,
+        )
 
 
 def test_yfinance_provider_zwraca_kontrakt_ohlcv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,6 +94,21 @@ def test_yfinance_provider_pusty_wynik_zwraca_kontrakt_pustego_df(
     assert df.empty
     assert list(df.columns) == ["open", "high", "low", "close", "volume"]
     assert isinstance(df.index, pd.DatetimeIndex)
+
+
+def test_yfinance_provider_end_inclusive_mimo_wylaczajacego_end_w_yfinance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regresja: yf.download ma end wyłączający, get_ohlcv ma zwracać świecę z dnia end."""
+    fake = _RealisticFakeDownload()
+    monkeypatch.setattr(providers.yf, "download", fake)
+
+    provider = providers.YFinanceProvider()
+    end = date(2024, 1, 10)
+    df = provider.get_ohlcv("CSPX.L", "1d", date(2024, 1, 1), end)
+
+    assert df.index.max().date() == end
+    assert fake.calls[0]["end"] == end + timedelta(days=1)
 
 
 def test_map_timeframe_nieobslugiwany_podnosi_value_error() -> None:

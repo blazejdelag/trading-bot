@@ -81,6 +81,20 @@ def test_fetch_with_cache_dociaga_tylko_brakujacy_koniec_zakresu(tmp_path) -> No
     assert df.index.max().date() == date(2024, 1, 20)
 
 
+def test_fetch_with_cache_kompletny_cache_zero_wywolan_providera(tmp_path) -> None:
+    """Regresja: ponowne wywołanie z tym samym end przy kompletnym cache nie woła providera."""
+    cache = ParquetCache(tmp_path)
+    provider = _CountingProvider()
+
+    fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2024, 1, 1), date(2024, 1, 10))
+    assert len(provider.calls) == 1
+
+    provider.calls.clear()
+    fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2024, 1, 1), date(2024, 1, 10))
+
+    assert len(provider.calls) == 0
+
+
 def test_fetch_with_cache_dociaga_tylko_brakujacy_poczatek_zakresu(tmp_path) -> None:
     cache = ParquetCache(tmp_path)
     provider = _CountingProvider()
