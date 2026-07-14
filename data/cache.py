@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -10,45 +12,81 @@ import pandas as pd
 from data.providers import DataProvider, OHLCV_COLUMNS
 
 
+@dataclass
+class CacheMeta:
+    """Metadane cache dla pary (symbol, timeframe)."""
+
+    first_available: date | None = None
+
+
 class ParquetCache:
-    """Trzyma po jednym pliku Parquet na parę (symbol, timeframe) w cache_dir."""
+    """Trzyma po jednym pliku Parquet + sidecar JSON (metadane) na parę (symbol, timeframe)."""
 
     def __init__(self, cache_dir: str | Path) -> None:
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def _path_for(self, symbol: str, timeframe: str) -> Path:
-        safe_symbol = symbol.replace("/", "_")
-        return self._cache_dir / f"{safe_symbol}_{timeframe}.parquet"
+    def _key(self, symbol: str, timeframe: str) -> str:
+        return f"{symbol.replace('/', '_')}_{timeframe}"
+
+    def _data_path(self, symbol: str, timeframe: str) -> Path:
+        return self._cache_dir / f"{self._key(symbol, timeframe)}.parquet"
+
+    def _meta_path(self, symbol: str, timeframe: str) -> Path:
+        return self._cache_dir / f"{self._key(symbol, timeframe)}.meta.json"
 
     def load(self, symbol: str, timeframe: str) -> pd.DataFrame | None:
         """Zwraca dane z cache albo None, gdy nic jeszcze nie zapisano."""
-        path = self._path_for(symbol, timeframe)
+        path = self._data_path(symbol, timeframe)
         if not path.exists():
             return None
         return pd.read_parquet(path)
 
     def save(self, symbol: str, timeframe: str, df: pd.DataFrame) -> None:
         """Nadpisuje plik cache danymi df."""
-        path = self._path_for(symbol, timeframe)
+        path = self._data_path(symbol, timeframe)
         df.to_parquet(path)
+
+    def load_meta(self, symbol: str, timeframe: str) -> CacheMeta:
+        """Zwraca metadane cache (np. first_available) albo puste, gdy brak pliku."""
+        path = self._meta_path(symbol, timeframe)
+        if not path.exists():
+            return CacheMeta()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        first_available = raw.get("first_available")
+        return CacheMeta(
+            first_available=date.fromisoformat(first_available) if first_available else None
+        )
+
+    def save_meta(self, symbol: str, timeframe: str, meta: CacheMeta) -> None:
+        """Zapisuje metadane cache (sidecar JSON obok parquetu)."""
+        path = self._meta_path(symbol, timeframe)
+        payload = {
+            "first_available": meta.first_available.isoformat() if meta.first_available else None,
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _missing_ranges(
-    cached: pd.DataFrame | None, start: date, end: date
-) -> list[tuple[date, date]]:
-    """Wyznacza zakresy dat, których brakuje w cache względem [start, end]."""
-    if cached is None or cached.empty:
-        return [(start, end)]
+    cached_start: date | None,
+    cached_end: date | None,
+    first_available: date | None,
+    start: date,
+    end: date,
+) -> list[tuple[str, date, date]]:
+    """Wyznacza brakujące zakresy jako (kierunek, start, end); kierunek: 'before' albo 'after'.
 
-    cached_start = cached.index.min().date()
-    cached_end = cached.index.max().date()
+    Zakres 'before' nie jest generowany, gdy first_available jest już znany -
+    to potwierdzony początek historii tickera, nie ma sensu dopytywać wcześniej.
+    """
+    if cached_start is None or cached_end is None:
+        return [("before", start, end)]
 
-    ranges: list[tuple[date, date]] = []
-    if start < cached_start:
-        ranges.append((start, cached_start - timedelta(days=1)))
+    ranges: list[tuple[str, date, date]] = []
+    if start < cached_start and first_available is None:
+        ranges.append(("before", start, cached_start - timedelta(days=1)))
     if end > cached_end:
-        ranges.append((cached_end + timedelta(days=1), end))
+        ranges.append(("after", cached_end + timedelta(days=1), end))
     return ranges
 
 
@@ -62,10 +100,28 @@ def fetch_with_cache(
 ) -> pd.DataFrame:
     """Zwraca OHLCV dla [start, end], pobierając z providera tylko brakujący zakres."""
     cached = cache.load(symbol, timeframe)
-    missing = _missing_ranges(cached, start, end)
+    meta = cache.load_meta(symbol, timeframe)
 
-    fetched_parts = [provider.get_ohlcv(symbol, timeframe, s, e) for s, e in missing]
-    existing = [cached] if cached is not None and not cached.empty else []
+    has_cache = cached is not None and not cached.empty
+    cached_start = cached.index.min().date() if has_cache else None
+    cached_end = cached.index.max().date() if has_cache else None
+
+    missing = _missing_ranges(cached_start, cached_end, meta.first_available, start, end)
+
+    fetched_parts: list[pd.DataFrame] = []
+    for direction, s, e in missing:
+        df = provider.get_ohlcv(symbol, timeframe, s, e)
+        fetched_parts.append(df)
+
+        if direction != "before" or meta.first_available is not None:
+            continue
+        if df.empty:
+            if cached_start is not None:
+                meta.first_available = cached_start
+        elif df.index.min().date() > s:
+            meta.first_available = df.index.min().date()
+
+    existing = [cached] if has_cache else []
     parts = [p for p in existing + fetched_parts if not p.empty]
 
     if not parts:
@@ -76,6 +132,7 @@ def fetch_with_cache(
 
     if fetched_parts:
         cache.save(symbol, timeframe, combined)
+        cache.save_meta(symbol, timeframe, meta)
 
     if combined.empty:
         return combined

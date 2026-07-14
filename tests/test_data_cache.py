@@ -34,6 +34,23 @@ class _CountingProvider:
         return _make_frame(start, end)
 
 
+class _InceptionAwareProvider:
+    """Fałszywy DataProvider: pusty wynik dla zakresu całkowicie przed inception tickera."""
+
+    def __init__(self, inception: date) -> None:
+        self.inception = inception
+        self.calls: list[tuple[str, str, date, date]] = []
+
+    def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+        self.calls.append((symbol, timeframe, start, end))
+        if end < self.inception:
+            return pd.DataFrame(
+                columns=["open", "high", "low", "close", "volume"],
+                index=pd.DatetimeIndex([], tz="UTC"),
+            )
+        return _make_frame(max(start, self.inception), end)
+
+
 def test_cache_save_load_parquet_roundtrip(tmp_path) -> None:
     cache = ParquetCache(tmp_path)
     df = _make_frame(date(2024, 1, 1), date(2024, 1, 5))
@@ -91,6 +108,35 @@ def test_fetch_with_cache_kompletny_cache_zero_wywolan_providera(tmp_path) -> No
 
     provider.calls.clear()
     fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2024, 1, 1), date(2024, 1, 10))
+
+    assert len(provider.calls) == 0
+
+
+def test_fetch_with_cache_pierwszy_fetch_ujawnia_first_available(tmp_path) -> None:
+    """Pierwszy fetch na pusty cache: gdy provider zwraca dane później niż żądany start,
+    to ujawnia faktyczny początek historii (first_available)."""
+    cache = ParquetCache(tmp_path)
+    provider = _InceptionAwareProvider(inception=date(2010, 1, 1))
+
+    fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2005, 1, 1), date(2010, 1, 10))
+
+    meta = cache.load_meta("CSPX.L", "1d")
+    assert meta.first_available == date(2010, 1, 1)
+
+
+def test_fetch_with_cache_zero_wywolan_gdy_first_available_juz_potwierdzony(tmp_path) -> None:
+    """Regresja: cache z danymi od 2010, żądanie od 2005 - drugie wywołanie nie woła providera."""
+    cache = ParquetCache(tmp_path)
+    cache.save("CSPX.L", "1d", _make_frame(date(2010, 1, 1), date(2010, 1, 10)))
+    provider = _InceptionAwareProvider(inception=date(2010, 1, 1))
+
+    fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2005, 1, 1), date(2010, 1, 10))
+    assert len(provider.calls) == 1  # próba dociągnięcia zakresu przed inception (pusty wynik)
+    meta = cache.load_meta("CSPX.L", "1d")
+    assert meta.first_available == date(2010, 1, 1)
+
+    provider.calls.clear()
+    fetch_with_cache(provider, cache, "CSPX.L", "1d", date(2005, 1, 1), date(2010, 1, 10))
 
     assert len(provider.calls) == 0
 
