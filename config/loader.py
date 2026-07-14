@@ -5,7 +5,7 @@ from typing import Any
 
 import yaml
 
-_REQUIRED_RISK_KEYS: dict[str, type] = {
+_REQUIRED_RISK_KEYS: dict[str, type | tuple[type, ...]] = {
     "max_position_pct": (int, float),
     "max_open_positions": int,
     "daily_loss_limit_pct": (int, float),
