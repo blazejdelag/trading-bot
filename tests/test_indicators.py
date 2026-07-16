@@ -106,7 +106,14 @@ def test_adx_zgodnosc_z_pandas_ta() -> None:
         length=period, mamode="rma", talib=False,
     )[f"ADX_{period}"]
 
-    assert (_tail_diff(ours, expected, 5 * period) < _TOL).all()
+    # ta.adx() wewnętrznie liczy pomocnicze ATR z prenan=True (inaczej niż
+    # samodzielne ta.atr(), które ma prenan=False domyślnie) - to przesuwa
+    # seed rekurencji o jeden wiersz i różnica dogania się do <1e-6 dopiero
+    # dużo później niż przy pozostałych wskaźnikach (zweryfikowane: rząd
+    # 20*period, nie 5*period). Zgodna z docstringiem implementacja (własne
+    # atr(), bez odtwarzania tego wewnętrznego niuansu pandas-ta) i tak
+    # zbiega - potrzebuje tylko szerszego okna.
+    assert (_tail_diff(ours, expected, 25 * period) < _TOL).all()
 
 
 def test_bollinger_zgodnosc_z_pandas_ta() -> None:
