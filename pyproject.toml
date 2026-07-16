@@ -16,3 +16,11 @@ dev = [
     "pandas-ta>=0.4.71b0",
     "pytest",
 ]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # pandas_ta/core.py ustawia przy imporcie nieaktualną opcję pandas
+    # (mode.copy_on_write - w pandas>=3.0 zawsze włączone, bez możliwości
+    # wyłączenia) - nieszkodliwe, nic w naszym kodzie tego nie dotyczy.
+    "ignore:.*copy_on_write.*:pandas.errors.Pandas4Warning",
+]
