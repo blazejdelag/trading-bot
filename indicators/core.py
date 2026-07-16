@@ -52,7 +52,6 @@ def ema(close: pd.Series, period: int) -> pd.Series:
     return result
 
 
-
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     """Relative Strength Index, wygładzanie Wildera.
 
@@ -76,9 +75,9 @@ def rsi(close: pd.Series, period: int = 14) -> pd.Series:
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
-    RSi = 100 * avg_gain / (avg_gain + avg_loss)
-    RSi.iloc[:period] = np.nan
-    return RSi
+    rsi_line = 100 * avg_gain / (avg_gain + avg_loss)
+    rsi_line.iloc[:period] = np.nan
+    return rsi_line
 
 
 def macd(
@@ -106,10 +105,11 @@ def macd(
     label = macd_line.first_valid_index()
     if label is not None:
         offset = macd_line.index.get_loc(label)
-        macd_line.iloc[:offset - 1] = np.nan
+        bound = max(offset - 1, 0)
+        macd_line.iloc[:bound] = np.nan
         signal_line = ema(macd_line, signal)
         signal_line.iloc[offset:offset + signal - 1] = np.nan
-        hist_line =  macd_line - signal_line
+        hist_line = macd_line - signal_line
         hist_line.iloc[offset:offset + signal - 1] = np.nan
         return pd.DataFrame({"macd": macd_line, "signal": signal_line, "hist": hist_line})
     else:
@@ -136,10 +136,17 @@ def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
         wartości NaN. Uwaga: len(df) < period musi też zwrócić samo NaN,
         bez wyjątku (żadnego indeksowania poza zakres serii).
     """
-    true_range = pd.concat([df["high"] - df["low"], abs(df["high"] - df["close"].shift(1)), abs(df["low"] - df["close"].shift(1))], axis=1).max(axis=1)
+    true_range = pd.concat(
+        [
+            df["high"] - df["low"],
+            abs(df["high"] - df["close"].shift(1)),
+            abs(df["low"] - df["close"].shift(1)),
+        ],
+        axis=1,
+    ).max(axis=1)
     if len(df) < period:
         return pd.Series(np.nan, index=df.index)
-    
+
     rolling_means = true_range.rolling(period).mean()
     true_range.iloc[period - 1] = rolling_means.iloc[period - 1]
     true_range.iloc[:period - 1] = np.nan
@@ -170,17 +177,18 @@ def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     """
     up_move = df["high"] - df["high"].shift(1)
     down_move = df["low"].shift(1) - df["low"]
-    
+
     DM_plus = up_move.where((up_move > down_move) & (up_move > 0), 0)
     DM_minus = down_move.where((down_move > up_move) & (down_move > 0), 0)
 
     smoothed_DMplus = DM_plus.ewm(alpha=1/period, adjust=False).mean()
     smoothed_DMminus = DM_minus.ewm(alpha=1/period, adjust=False).mean()
 
-    DI_plus = 100*smoothed_DMplus / atr(df, period)
-    DI_minus = 100*smoothed_DMminus / atr(df, period)
+    atr_line = atr(df, period)
+    DI_plus = 100 * smoothed_DMplus / atr_line
+    DI_minus = 100 * smoothed_DMminus / atr_line
 
-    DX = 100* abs(DI_plus - DI_minus) / (DI_plus + DI_minus)
+    DX = 100 * abs(DI_plus - DI_minus) / (DI_plus + DI_minus)
 
     return DX.ewm(alpha=1/period, adjust=False).mean()
 
@@ -202,7 +210,6 @@ def bollinger(close: pd.Series, period: int = 20, k: float = 2.0) -> pd.DataFram
         (lower <= mid <= upper wszędzie poza NaN). Pierwsze `period - 1`
         wartości NaN.
     """
-    
     mid = sma(close, period)
     std = close.rolling(period).std()
     lower = mid - k*std

@@ -287,3 +287,17 @@ def test_bollinger_krotsza_seria_niz_period_daje_same_nan() -> None:
 
     assert len(result) == len(short_close)
     assert result.isna().all().all()
+
+
+# --- regresja: skrajne parametry macd() (fast=slow=1) ---
+
+
+def test_macd_skrajne_parametry_fast_slow_1_nie_zeruje_calej_serii() -> None:
+    """Regresja: gdy macd_line jest zdefiniowana od pierwszej świecy (offset=0,
+    np. fast=slow=1), maskowanie warm-upu nie może zjechać w ujemne indeksowanie
+    (iloc[:-1] zamiast iloc[:0]) i skasować prawie całego wyniku do NaN."""
+    fast = slow = signal = 1
+    result = core.macd(_CLOSE.iloc[:100], fast=fast, slow=slow, signal=signal)
+
+    assert result.isna().sum().sum() == 0
+    assert (result.abs() < 1e-9).all().all()
