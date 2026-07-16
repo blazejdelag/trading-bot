@@ -23,11 +23,14 @@
 - [x] test suite zweryfikowany end-to-end tymczasową implementacją referencyjną (podmieniona i wycofana) - wszystkie 26 testów przechodzi na poprawnej implementacji
 - [x] pytest: test_indicators.py czerwony (NotImplementedError, 26/26) - oczekiwane; pozostałe moduły zielone (25/25)
 ### Implementacje (użytkownik)
-- [ ] sma()
-- [ ] ema()
-- [ ] rsi()
-- [ ] macd()
-- [ ] atr()
-- [ ] adx()
-- [ ] bollinger()
+- [x] sma()
+- [x] ema()
+- [x] rsi()
+- [x] macd()
+- [x] atr()
+- [x] adx()
+- [x] bollinger()
+### Fixy testów (CC, w trakcie implementacji)
+- [x] fix: test_adx_zgodnosc_z_pandas_ta - okno porównania 5*period za wąskie dla adx (ta.adx() wewnętrznie liczy pomocnicze ATR z prenan=True, inaczej niż samodzielne ta.atr()/nasze atr() - seed rekurencji przesunięty o wiersz, zbiega dopiero ok. 20*period); poprawione na 25*period, implementacja użytkownika bez zmian
+- [x] pytest zielony: 51/51 (wszystkie 7 wskaźników zaimplementowane i zweryfikowane)
 ## Blockery: brak
