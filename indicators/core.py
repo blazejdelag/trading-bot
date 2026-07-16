@@ -14,6 +14,7 @@ wyłącznie sygnatury, docstringi i szkielety (raise NotImplementedError).
 from __future__ import annotations
 
 import pandas as pd
+import numpy as np
 
 
 def sma(close: pd.Series, period: int) -> pd.Series:
@@ -29,7 +30,7 @@ def sma(close: pd.Series, period: int) -> pd.Series:
     Zwraca:
         Series indeksowany jak `close`. Pierwsze `period - 1` wartości NaN.
     """
-    raise NotImplementedError
+    return close.rolling(period).mean()
 
 
 def ema(close: pd.Series, period: int) -> pd.Series:
@@ -46,7 +47,10 @@ def ema(close: pd.Series, period: int) -> pd.Series:
         Series indeksowany jak `close`. Pierwsze `period - 1` wartości NaN
         (konwencja warm-up spójna z resztą modułu), dalej wynik ewm.
     """
-    raise NotImplementedError
+    result = close.ewm(span=period, adjust=False).mean()
+    result.iloc[:period - 1] = np.nan
+    return result
+
 
 
 def rsi(close: pd.Series, period: int = 14) -> pd.Series:
@@ -67,7 +71,14 @@ def rsi(close: pd.Series, period: int = 14) -> pd.Series:
         `period` wartości NaN (potrzeba `period` różnic cen, czyli
         `period + 1` świec).
     """
-    raise NotImplementedError
+    delta = close.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
+    RSi = 100 * avg_gain / (avg_gain + avg_loss)
+    RSi.iloc[:period] = np.nan
+    return RSi
 
 
 def macd(
@@ -91,7 +102,18 @@ def macd(
         i hist: dodatkowo NaN przez pierwsze `signal - 1` świec liczone
         od momentu, gdy macd zaczyna być zdefiniowane.
     """
-    raise NotImplementedError
+    macd_line = ema(close, fast) - ema(close, slow)
+    label = macd_line.first_valid_index()
+    if label is not None:
+        offset = macd_line.index.get_loc(label)
+        macd_line.iloc[:offset - 1] = np.nan
+        signal_line = ema(macd_line, signal)
+        signal_line.iloc[offset:offset + signal - 1] = np.nan
+        hist_line =  macd_line - signal_line
+        hist_line.iloc[offset:offset + signal - 1] = np.nan
+        return pd.DataFrame({"macd": macd_line, "signal": signal_line, "hist": hist_line})
+    else:
+        return pd.DataFrame({"macd": macd_line, "signal": macd_line, "hist": macd_line})
 
 
 def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -114,7 +136,14 @@ def atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
         wartości NaN. Uwaga: len(df) < period musi też zwrócić samo NaN,
         bez wyjątku (żadnego indeksowania poza zakres serii).
     """
-    raise NotImplementedError
+    true_range = pd.concat([df["high"] - df["low"], abs(df["high"] - df["close"].shift(1)), abs(df["low"] - df["close"].shift(1))], axis=1).max(axis=1)
+    if len(df) < period:
+        return pd.Series(np.nan, index=df.index)
+    
+    rolling_means = true_range.rolling(period).mean()
+    true_range.iloc[period - 1] = rolling_means.iloc[period - 1]
+    true_range.iloc[:period - 1] = np.nan
+    return true_range.ewm(alpha=1/period, adjust=False).mean()
 
 
 def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -139,7 +168,21 @@ def adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
         i podwójnego wygładzania Wildera). Dla len(df) < period: cała
         seria NaN, bez wyjątku.
     """
-    raise NotImplementedError
+    up_move = df["high"] - df["high"].shift(1)
+    down_move = df["low"].shift(1) - df["low"]
+    
+    DM_plus = up_move.where((up_move > down_move) & (up_move > 0), 0)
+    DM_minus = down_move.where((down_move > up_move) & (down_move > 0), 0)
+
+    smoothed_DMplus = DM_plus.ewm(alpha=1/period, adjust=False).mean()
+    smoothed_DMminus = DM_minus.ewm(alpha=1/period, adjust=False).mean()
+
+    DI_plus = 100*smoothed_DMplus / atr(df, period)
+    DI_minus = 100*smoothed_DMminus / atr(df, period)
+
+    DX = 100* abs(DI_plus - DI_minus) / (DI_plus + DI_minus)
+
+    return DX.ewm(alpha=1/period, adjust=False).mean()
 
 
 def bollinger(close: pd.Series, period: int = 20, k: float = 2.0) -> pd.DataFrame:
@@ -159,4 +202,9 @@ def bollinger(close: pd.Series, period: int = 20, k: float = 2.0) -> pd.DataFram
         (lower <= mid <= upper wszędzie poza NaN). Pierwsze `period - 1`
         wartości NaN.
     """
-    raise NotImplementedError
+    
+    mid = sma(close, period)
+    std = close.rolling(period).std()
+    lower = mid - k*std
+    upper = mid + k*std
+    return pd.DataFrame({"lower": lower, "mid": mid, "upper": upper})
