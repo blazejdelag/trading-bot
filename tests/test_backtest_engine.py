@@ -1,0 +1,271 @@
+"""Testy backtest/engine.py: kontrakt sygnałów (N -> open N+1), sl_stop per-bar,
+multi-asset wspólny kapitał, koszty z config, buy&hold co do grosza.
+
+Świadomie NIE asertujemy cen wyjścia co do grosza na transakcjach z gapem
+(open bara już poniżej poziomu stopu) - tam fill idzie po open, nie po
+teoretycznym poziomie stopu (patrz raport spike'u, CHECK2). Testy poniżej
+dobierają dane tak, by uniknąć gapów tam, gdzie liczy się dokładna cena.
+"""
+
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from backtest.engine import CostConfig, OHLCBundle, fetch_ohlc, run_backtest
+from config.loader import load_settings
+from data.cache import ParquetCache
+
+_ZERO_COSTS = CostConfig(min_commission_gbp=0.0, spread_pct=0.0, slippage_pct=0.0)
+
+
+def _bundle(
+    open_: dict[str, list[float]],
+    high: dict[str, list[float]] | None = None,
+    low: dict[str, list[float]] | None = None,
+    close: dict[str, list[float]] | None = None,
+    periods: int = 6,
+    timeframe: str = "1d",
+) -> OHLCBundle:
+    """Buduje OHLCBundle wprost z list (bez fetch_ohlc) - dla testów run_backtest()."""
+    idx = pd.date_range("2024-01-01", periods=periods, freq="B", tz="UTC")
+    open_df = pd.DataFrame(open_, index=idx)
+    high_df = pd.DataFrame(high, index=idx) if high else open_df + 1.0
+    low_df = pd.DataFrame(low, index=idx) if low else open_df - 1.0
+    close_df = pd.DataFrame(close, index=idx) if close else open_df + 0.5
+    return OHLCBundle(open=open_df, high=high_df, low=low_df, close=close_df, timeframe=timeframe)
+
+
+def _signals(columns: list[str], periods: int, true_at: dict[str, list[int]]) -> pd.DataFrame:
+    """Buduje DataFrame bool (entries/exits): True na wskazanych pozycjach wierszy."""
+    idx = pd.date_range("2024-01-01", periods=periods, freq="B", tz="UTC")
+    df = pd.DataFrame(False, index=idx, columns=columns)
+    for col, rows in true_at.items():
+        for r in rows:
+            df.iloc[r, df.columns.get_loc(col)] = True
+    return df
+
+
+# --- kontrakt sygnałów: N -> wykonanie na open bara N+1 ---
+
+
+def test_run_backtest_wejscie_na_open_bara_n_plus_1_nie_na_close_bara_n() -> None:
+    ohlc = _bundle({"A": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]})
+    entries = _signals(["A"], 6, {"A": [1]})  # sygnał na barze 1
+    exits = _signals(["A"], 6, {})
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0)
+
+    orders = pf.orders.records_readable
+    assert len(orders) == 1
+    assert orders.iloc[0]["Timestamp"] == ohlc.close.index[2]  # bar N+1, nie N
+    assert orders.iloc[0]["Price"] == pytest.approx(ohlc.open.loc[ohlc.close.index[2], "A"])
+
+
+def test_run_backtest_cena_wejscia_ignoruje_high_low_close_bara_n_plus_1() -> None:
+    """Tylko open bara N+1 może wpływać na fill - reszta tego bara jest jeszcze nieznana."""
+    ohlc = _bundle({"A": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]})
+    entry_bar = ohlc.close.index[2]
+    ohlc.high.loc[entry_bar, "A"] = 99_999.0
+    ohlc.low.loc[entry_bar, "A"] = 0.5
+    ohlc.close.loc[entry_bar, "A"] = 50.0
+
+    entries = _signals(["A"], 6, {"A": [1]})
+    exits = _signals(["A"], 6, {})
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0)
+
+    order_price = pf.orders.records_readable.iloc[0]["Price"]
+    assert order_price == pytest.approx(ohlc.open.loc[entry_bar, "A"])
+
+
+# --- sl_stop tablicowy: wartość z bara SYGNAŁU, nie bara wejścia ---
+
+
+def test_run_backtest_sl_stop_uzywa_wartosci_z_bara_sygnalu_nie_bara_wejscia() -> None:
+    open_ = {"A": [100.0] * 10}
+    high = {"A": [101.0] * 10}
+    low = {"A": [99.0] * 10}
+    close = {"A": [100.0] * 10}
+    ohlc = _bundle(open_, high, low, close, periods=10)
+
+    entry_bar_pos = 2  # sygnał na barze 1 -> wejście na barze 2
+    idx = ohlc.close.index
+    # bar 3: przebicie stopu liczonego z bara SYGNAŁU (1: próg 0.05 -> 95.0);
+    # open wciąż nad progiem, więc to czyste przebicie po low, nie gap.
+    ohlc.open.loc[idx[3], "A"] = 95.0
+    ohlc.high.loc[idx[3], "A"] = 96.0
+    ohlc.low.loc[idx[3], "A"] = 94.0
+    ohlc.close.loc[idx[3], "A"] = 94.5
+
+    entries = _signals(["A"], 10, {"A": [1]})
+    exits = _signals(["A"], 10, {})
+
+    sl_stop = pd.DataFrame(0.20, index=idx, columns=["A"])  # domyślnie "zła" wartość wszędzie
+    sl_stop.loc[idx[1], "A"] = 0.05  # bar SYGNAŁU - ta wartość powinna zostać użyta
+    sl_stop.loc[idx[2], "A"] = 0.20  # bar WEJŚCIA - ta NIE powinna (dałaby próg 80, bez triggera)
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, sl_stop=sl_stop, init_cash=100_000.0)
+
+    trades = pf.trades.records_readable
+    assert len(trades) == 1
+    assert trades.iloc[0]["Status"] == "Closed"
+    assert trades.iloc[0]["Avg Exit Price"] == pytest.approx(95.0)
+
+
+# --- multi-asset: wspólny kapitał (group_by + cash_sharing) ---
+
+
+def test_run_backtest_multi_asset_jedna_wspolna_krzywa_equity() -> None:
+    ohlc = _bundle({"A": [100.0] * 6, "B": [50.0] * 6})
+    entries = _signals(["A", "B"], 6, {"A": [0], "B": [0]})
+    exits = _signals(["A", "B"], 6, {})
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0)
+
+    equity = pf.value()
+    assert isinstance(equity, pd.Series)  # nie DataFrame per-symbol - jedna grupa
+
+    orders = pf.orders.records_readable
+    total_spent = (orders["Size"] * orders["Price"]).sum()
+    assert total_spent <= 100_000.0 + 1e-6  # wspólna gotówka - nie 100k na KAŻDY symbol
+
+
+# --- koszty: wyłącznie z CostConfig, nigdy hardcode ---
+
+
+def test_run_backtest_fixed_fees_pochodzi_z_cost_config() -> None:
+    ohlc = _bundle({"A": [100.0] * 6})
+    entries = _signals(["A"], 6, {"A": [0]})
+    exits = _signals(["A"], 6, {})
+
+    tani = CostConfig(min_commission_gbp=1.0, spread_pct=0.0, slippage_pct=0.0)
+    drogi = CostConfig(min_commission_gbp=50.0, spread_pct=0.0, slippage_pct=0.0)
+
+    pf_tani = run_backtest(ohlc, entries, exits, tani, init_cash=100_000.0)
+    pf_drogi = run_backtest(ohlc, entries, exits, drogi, init_cash=100_000.0)
+
+    assert pf_tani.orders.records_readable.iloc[0]["Fees"] == pytest.approx(1.0)
+    assert pf_drogi.orders.records_readable.iloc[0]["Fees"] == pytest.approx(50.0)
+    assert pf_tani.value().iloc[-1] != pf_drogi.value().iloc[-1]
+
+
+def test_cost_config_from_settings_wczytuje_realny_config() -> None:
+    settings = load_settings("config/settings.yaml")
+    costs = CostConfig.from_settings(settings)
+
+    assert costs.min_commission_gbp == 1.00
+    assert costs.spread_pct == 0.0005
+    assert costs.slippage_pct == 0.0005
+
+
+# --- DoD Etapu 3: buy&hold zgodny z rzeczywistością co do grosza ---
+
+
+def test_run_backtest_buy_and_hold_zgadza_sie_co_do_grosza() -> None:
+    ohlc = _bundle({"A": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]})
+    entries = _signals(["A"], 6, {"A": [0]})  # kup na starcie
+    exits = _signals(["A"], 6, {})  # nigdy nie sprzedawaj - czyste buy&hold
+
+    costs = CostConfig(min_commission_gbp=1.0, spread_pct=0.0, slippage_pct=0.001)
+    init_cash = 100_000.0
+
+    pf = run_backtest(ohlc, entries, exits, costs, init_cash=init_cash)
+
+    fill_price = ohlc.open.loc[ohlc.close.index[1], "A"] * (1 + costs.slippage_pct)
+    shares = (init_cash - costs.min_commission_gbp) / fill_price
+    expected_final_equity = shares * ohlc.close.loc[ohlc.close.index[-1], "A"]
+
+    assert pf.value().iloc[-1] == pytest.approx(expected_final_equity, abs=0.01)  # co do grosza
+
+
+# --- fetch_ohlc: gwarancja pełnego OHLC, nigdy samo close ---
+
+
+class _FakeProvider:
+    """Zwraca zdeterminowane OHLCV, różne wartości w każdej kolumnie (bez sieci)."""
+
+    def __init__(self, frames: dict[str, pd.DataFrame]) -> None:
+        self._frames = frames
+
+    def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+        if symbol not in self._frames:
+            return pd.DataFrame(
+                columns=["open", "high", "low", "close", "volume"],
+                index=pd.DatetimeIndex([], tz="UTC"),
+            )
+        df = self._frames[symbol]
+        return df.loc[str(start) : str(end)]
+
+
+def _ohlcv_frame(start: str, periods: int, base: float) -> pd.DataFrame:
+    idx = pd.date_range(start, periods=periods, freq="D", tz="UTC")
+    return pd.DataFrame(
+        {
+            "open": [base + i for i in range(periods)],
+            "high": [base + i + 10 for i in range(periods)],
+            "low": [base + i - 10 for i in range(periods)],
+            "close": [base + i + 1 for i in range(periods)],
+            "volume": [1000] * periods,
+        },
+        index=idx,
+    )
+
+
+def test_fetch_ohlc_zwraca_pelny_ohlc_wszystkie_kolumny_rozne(tmp_path) -> None:
+    frames = {"A": _ohlcv_frame("2024-01-01", 10, base=100.0)}
+    provider = _FakeProvider(frames)
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 10))
+
+    assert not bundle.open.equals(bundle.close)
+    assert not bundle.high.equals(bundle.low)
+    assert (bundle.high["A"] > bundle.open["A"]).all()
+    assert (bundle.low["A"] < bundle.open["A"]).all()
+
+
+def test_fetch_ohlc_wyrownuje_symbole_do_wspolnych_dat(tmp_path) -> None:
+    frames = {
+        "A": _ohlcv_frame("2024-01-01", 10, base=100.0),
+        "B": _ohlcv_frame("2024-01-05", 10, base=50.0),  # krótsza historia
+    }
+    provider = _FakeProvider(frames)
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A", "B"], "1d", date(2024, 1, 1), date(2024, 1, 14))
+
+    assert bundle.close.index.min() == pd.Timestamp("2024-01-05", tz="UTC")
+    assert not bundle.close.isna().any().any()
+
+
+def test_fetch_ohlc_brak_danych_dla_symbolu_podnosi_blad(tmp_path) -> None:
+    provider = _FakeProvider({"A": _ohlcv_frame("2024-01-01", 10, base=100.0)})
+    cache = ParquetCache(tmp_path)
+
+    with pytest.raises(ValueError, match="BRAK"):
+        fetch_ohlc(provider, cache, ["A", "BRAK"], "1d", date(2024, 1, 1), date(2024, 1, 10))
+
+
+def test_fetch_ohlc_odrzuca_niedodatnie_ceny(tmp_path) -> None:
+    bad = _ohlcv_frame("2024-01-01", 5, base=100.0)
+    bad.iloc[2, bad.columns.get_loc("open")] = 0.0  # np. świeca z niedomkniętej sesji
+
+    provider = _FakeProvider({"A": bad})
+    cache = ParquetCache(tmp_path)
+
+    with pytest.raises(ValueError, match="niedodatnie"):
+        fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
+
+
+def test_fetch_ohlc_akceptuje_zerowy_wolumen(tmp_path) -> None:
+    """Regresja: wolumen=0 to znany, zaakceptowany rys danych (płynność tuż po debiucie
+    ETF-u, patrz Etap 2) - nie może być odrzucany jak niedodatnia cena."""
+    ok = _ohlcv_frame("2024-01-01", 5, base=100.0)
+    ok.iloc[2, ok.columns.get_loc("volume")] = 0
+
+    provider = _FakeProvider({"A": ok})
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
+    assert len(bundle.close) == 5

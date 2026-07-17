@@ -1,0 +1,188 @@
+"""Wrapper na vectorbt Portfolio.from_signals - jedyna droga do uruchomienia backtestu.
+
+Publiczne API celowo nie ma ścieżki "podaj samo close": jedynym sposobem na
+zbudowanie danych wejściowych jest fetch_ohlc(), który zawsze zwraca pełny
+OHLC (open/high/low/close). Lekcja ze spike'u: bez open/high/low wykrywanie
+sl_stop cichnie do close-only i potrafi w ogóle nie wyzwolić stopu.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+import pandas as pd
+import vectorbt as vbt
+
+from data.cache import ParquetCache, fetch_with_cache
+from data.providers import DataProvider
+from data.validation import validate_ohlcv
+
+_TIMEFRAME_TO_PANDAS_FREQ: dict[str, str] = {
+    "1d": "1D",
+    "1h": "1h",
+    "1wk": "1W",
+    "1mo": "1M",
+}
+
+
+def _to_pandas_freq(timeframe: str) -> str:
+    """Mapuje timeframe z configu na częstotliwość pandas (dla adnotacji Portfolio)."""
+    try:
+        return _TIMEFRAME_TO_PANDAS_FREQ[timeframe]
+    except KeyError:
+        raise ValueError(f"Nieobsługiwany timeframe: {timeframe!r}") from None
+
+
+@dataclass
+class OHLCBundle:
+    """Pełny OHLC wielu symboli, wyrównany do wspólnych dat (przecięcie indeksów).
+
+    Jedyny sposób na zbudowanie tego obiektu to fetch_ohlc() - gwarantuje to,
+    że open/high/low/close zawsze idą razem, nigdy samo close.
+    """
+
+    open: pd.DataFrame
+    high: pd.DataFrame
+    low: pd.DataFrame
+    close: pd.DataFrame
+    timeframe: str
+
+
+@dataclass
+class CostConfig:
+    """Model kosztów transakcyjnych - wyłącznie z config/settings.yaml, nigdy hardcode."""
+
+    min_commission_gbp: float
+    spread_pct: float
+    slippage_pct: float
+
+    @classmethod
+    def from_settings(cls, settings: dict[str, Any]) -> "CostConfig":
+        """Buduje CostConfig z wczytanego settings.yaml (klucz 'costs')."""
+        costs = settings["costs"]
+        return cls(
+            min_commission_gbp=costs["min_commission_gbp"],
+            spread_pct=costs["spread_pct"],
+            slippage_pct=costs["slippage_pct"],
+        )
+
+
+def fetch_ohlc(
+    provider: DataProvider,
+    cache: ParquetCache,
+    symbols: Sequence[str],
+    timeframe: str,
+    start: date,
+    end: date,
+) -> OHLCBundle:
+    """Pobiera pełny OHLC dla symboli przez cache, wyrównany do wspólnych dat.
+
+    Wyrównanie to przecięcie indeksów (inner join) - symbole z krótszą historią
+    przycinają wspólny zakres. Zgłasza ValueError, gdy którykolwiek symbol nie
+    ma żadnych danych w [start, end].
+    """
+    per_symbol: dict[str, pd.DataFrame] = {}
+    for symbol in symbols:
+        df = fetch_with_cache(provider, cache, symbol, timeframe, start, end)
+        if df.empty:
+            raise ValueError(f"Brak danych OHLCV dla {symbol!r} w zakresie [{start}, {end}]")
+
+        # Zaobserwowane w praktyce: świeca z dnia dociągniętego w trakcie
+        # trwającej jeszcze sesji potrafi trafić do cache z open/high/low=0
+        # (close/volume już częściowo obecne) - silnik nigdy nie może cicho
+        # tego przepuścić do vectorbt (numba tam kończy kryptycznym
+        # "order.price must be finite and greater than 0"). Sprawdzamy
+        # WYŁĄCZNIE kolumny cenowe - wolumen=0 to znany, zaakceptowany
+        # rys danych (płynność tuż po debiucie ETF-u, patrz notatki Etapu 2),
+        # nie błąd. Celowo NIE sprawdzamy tu high_lt_low - to osobna, znana
+        # usterka z Etapu 1, czeka na decyzję użytkownika (patrz status.md).
+        report = validate_ohlcv(df, symbol=symbol)
+        price_issues = [(ts, col) for ts, col in report.non_positive_values if col != "volume"]
+        if price_issues:
+            raise ValueError(
+                f"{symbol!r}: niedodatnie wartości w kolumnach cenowych "
+                f"(prawdopodobnie świeca z niedomkniętej sesji w cache) - {price_issues}"
+            )
+        per_symbol[symbol] = df
+
+    common_index = per_symbol[symbols[0]].index
+    for symbol in symbols[1:]:
+        common_index = common_index.intersection(per_symbol[symbol].index)
+    common_index = common_index.sort_values()
+
+    aligned = {s: df.loc[common_index] for s, df in per_symbol.items()}
+
+    def _column(field: str) -> pd.DataFrame:
+        return pd.concat({s: aligned[s][field] for s in symbols}, axis=1)
+
+    return OHLCBundle(
+        open=_column("open"),
+        high=_column("high"),
+        low=_column("low"),
+        close=_column("close"),
+        timeframe=timeframe,
+    )
+
+
+def run_backtest(
+    ohlc: OHLCBundle,
+    entries: pd.DataFrame,
+    exits: pd.DataFrame,
+    costs: CostConfig,
+    sl_stop: pd.DataFrame | pd.Series | float | None = None,
+    init_cash: float = 100_000.0,
+) -> vbt.Portfolio:
+    """Uruchamia backtest wielu instrumentów naraz ze wspólnym kapitałem.
+
+    KONTRAKT SYGNAŁÓW (CLAUDE.md): `entries`/`exits` muszą być zdecydowane
+    wyłącznie na danych do bara N włącznie (odpowiedzialność wywołującego -
+    np. przecięcia SMA liczone na rolling window już to spełniają). Silnik
+    dokłada drugą połowę kontraktu: przesuwa sygnały o 1 bar i wykonuje
+    zlecenia po open bara N+1 (`price=open`), nigdy po close bara N. `sl_stop`,
+    jeśli tablicowy, jest przesuwany tym samym 1 barem - inaczej próg stopu
+    dla wejścia z bara N byłby czytany z bara N+1 (dane nieznane w momencie
+    składania zlecenia na open N+1).
+
+    Koszty: `fixed_fees` = `costs.min_commission_gbp` (floor per zlecenie, nie
+    procent - patrz status.md, warunek rewizji przy zleceniach ~2000 GBP).
+    `spread_pct`+`slippage_pct` łączone w jeden parametr `slippage` vectorbt
+    (silnik ma tylko jedną dźwignię na to, nie osobno spread i slippage).
+
+    Multi-asset: zawsze `group_by=True, cash_sharing=True` - jeden wspólny
+    portfel, jedna krzywa equity, niezależnie od liczby symboli w `ohlc`.
+    """
+    # .shift() na bool-owym DataFrame wprowadza NaN i cichnie podbija dtype do
+    # object - .astype(bool) po fillna() jest konieczne, inaczej numba w
+    # vectorbt wywala TypingError na "non-precise type array(pyobject, ...)".
+    shifted_entries = entries.shift(1).fillna(False).astype(bool)
+    shifted_exits = exits.shift(1).fillna(False).astype(bool)
+    # .shift(1) wprowadza NaN w pierwszym wierszu (również gdy sl_stop nie miał
+    # go wcześniej) - vectorbt waliduje cały szereg jako "finite" niezależnie
+    # od tego, czy w tym wierszu w ogóle pada zlecenie; pierwszy wiersz nigdy
+    # nie może być realnym wejściem (brak historii na sygnał), więc bfill()
+    # jest neutralny, tylko zatyka strukturalny NaN z przesunięcia.
+    shifted_sl_stop = (
+        sl_stop.shift(1).bfill() if isinstance(sl_stop, (pd.Series, pd.DataFrame)) else sl_stop
+    )
+
+    return vbt.Portfolio.from_signals(
+        ohlc.close,
+        shifted_entries,
+        shifted_exits,
+        open=ohlc.open,
+        high=ohlc.high,
+        low=ohlc.low,
+        price=ohlc.open,
+        sl_stop=shifted_sl_stop,
+        stop_entry_price="fillprice",
+        stop_exit_price="stopmarket",
+        fixed_fees=costs.min_commission_gbp,
+        slippage=costs.spread_pct + costs.slippage_pct,
+        init_cash=init_cash,
+        group_by=True,
+        cash_sharing=True,
+        freq=_to_pandas_freq(ohlc.timeframe),
+    )
