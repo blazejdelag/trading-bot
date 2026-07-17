@@ -5,16 +5,29 @@ description = "Autonomiczny bot tradingowy: ETF-y UCITS, long-only, strategie ru
 requires-python = ">=3.12"
 dependencies = [
     "pandas",
-    "numpy",
+    "numpy==2.4.6",
     "pyyaml",
     "yfinance>=1.5.1",
     "pyarrow>=25.0.0",
+    "vectorbt==1.1.0",
+    "numba==0.66.0",
+    "llvmlite==0.48.0",
 ]
 
 [dependency-groups]
 dev = [
     "pandas-ta>=0.4.71b0",
     "pytest",
+]
+
+[tool.uv]
+# pandas-ta==0.4.71b0 pinuje numba==0.61.2 SZTYWNO (bez zakresu), co koliduje
+# z numba>=0.66 wymaganym przez vectorbt. pandas-ta jest zależnością wyłącznie
+# dev/test (oracle do porównań we wskaźnikach, nigdy nie importowany w kodzie
+# produkcyjnym) - override zweryfikowany empirycznie: pełny pytest (52/52,
+# w tym testy zgodności z pandas-ta) przechodzi pod numba==0.66.0 bez zmian.
+override-dependencies = [
+    "numba==0.66.0",
 ]
 
 [tool.pytest.ini_options]
