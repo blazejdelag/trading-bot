@@ -6,13 +6,21 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from data.repair import DEFAULT_TOLERANCE, RepairRecord, repair_ohlcv
+
 REQUIRED_COLUMNS = ["open", "high", "low", "close", "volume"]
 MAX_GAP_DAYS = 5
 
 
 @dataclass
 class ValidationReport:
-    """Wynik walidacji jednej serii OHLCV."""
+    """Wynik walidacji jednej serii OHLCV.
+
+    `repairs` to trzeci stan dla high<low: naruszenia W GRANICACH tolerancji
+    (patrz data/repair.py) trafiają tutaj, NIE do `high_lt_low`, i NIE
+    wpływają na `is_valid`. Tylko naruszenia POWYŻEJ tolerancji zostają w
+    `high_lt_low` i nadal ustawiają `is_valid=False`, jak dotychczas.
+    """
 
     symbol: str
     duplicate_dates: list[pd.Timestamp] = field(default_factory=list)
@@ -20,10 +28,11 @@ class ValidationReport:
     non_positive_values: list[tuple[pd.Timestamp, str]] = field(default_factory=list)
     high_lt_low: list[pd.Timestamp] = field(default_factory=list)
     missing_columns: list[str] = field(default_factory=list)
+    repairs: list[RepairRecord] = field(default_factory=list)
 
     @property
     def is_valid(self) -> bool:
-        """True, gdy żaden z problemów nie został wykryty."""
+        """True, gdy żaden z problemów nie został wykryty (repairs celowo pominięte)."""
         return not (
             self.duplicate_dates
             or self.gaps
@@ -48,8 +57,15 @@ def _find_gaps(index: pd.DatetimeIndex) -> list[tuple[pd.Timestamp, pd.Timestamp
     ]
 
 
-def validate_ohlcv(df: pd.DataFrame, symbol: str = "") -> ValidationReport:
-    """Waliduje serię OHLCV i zwraca raport wykrytych problemów (nie zgłasza wyjątku)."""
+def validate_ohlcv(
+    df: pd.DataFrame, symbol: str = "", tolerance: float = DEFAULT_TOLERANCE
+) -> ValidationReport:
+    """Waliduje serię OHLCV i zwraca raport wykrytych problemów (nie zgłasza wyjątku).
+
+    `tolerance` (patrz data/repair.py) rozstrzyga, które naruszenia high<low
+    trafiają do `repairs` (w granicach, nie psują is_valid) a które zostają
+    w `high_lt_low` (powyżej granicy, is_valid=False jak dotychczas).
+    """
     missing_columns = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing_columns:
         return ValidationReport(symbol=symbol, missing_columns=missing_columns)
@@ -63,7 +79,8 @@ def validate_ohlcv(df: pd.DataFrame, symbol: str = "") -> ValidationReport:
         for ts in df.index[df[col] <= 0]
     ]
 
-    high_lt_low = df.index[df["high"] < df["low"]].tolist()
+    repaired_df, repairs = repair_ohlcv(df, tolerance=tolerance)
+    high_lt_low = repaired_df.index[repaired_df["high"] < repaired_df["low"]].tolist()
 
     return ValidationReport(
         symbol=symbol,
@@ -71,4 +88,5 @@ def validate_ohlcv(df: pd.DataFrame, symbol: str = "") -> ValidationReport:
         gaps=gaps,
         non_positive_values=non_positive_values,
         high_lt_low=high_lt_low,
+        repairs=repairs,
     )

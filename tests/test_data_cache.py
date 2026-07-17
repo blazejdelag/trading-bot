@@ -1,11 +1,12 @@
 """Testy cache Parquet: zapis/odczyt oraz dociąganie tylko brakującego zakresu (bez sieci)."""
 
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
 
-from data.cache import CacheMeta, ParquetCache, fetch_with_cache
+from data.cache import CacheMeta, ParquetCache, _drop_todays_incomplete_session, fetch_with_cache
 
 
 def _make_frame(start: date, end: date) -> pd.DataFrame:
@@ -203,3 +204,71 @@ def test_fetch_with_cache_first_available_nieznany_dociaga_pelny_zakres(tmp_path
     assert missing_end == date(2024, 1, 20)  # pełny zakres, nie tylko luka sprzed cache
     assert df.index.min().date() == date(2024, 1, 1)
     assert df.index.max().date() == date(2024, 1, 20)
+
+
+# --- blocker: świeca z niedomkniętej sesji nie trafia do cache na stałe ---
+
+
+def test_drop_todays_incomplete_session_odrzuca_tylko_dzisiejszy_bar_wg_europe_london() -> None:
+    idx = pd.DatetimeIndex(["2024-06-10", "2024-06-11", "2024-06-12"], tz="UTC")
+    df = pd.DataFrame(
+        {"open": [1.0, 2.0, 3.0], "high": [1.0, 2.0, 3.0], "low": [1.0, 2.0, 3.0],
+         "close": [1.0, 2.0, 3.0], "volume": [10, 20, 30]},
+        index=idx,
+    )
+    now = datetime(2024, 6, 12, 10, 0, tzinfo=ZoneInfo("Europe/London"))  # "dziś" = 2024-06-12
+
+    result = _drop_todays_incomplete_session(df, now=now)
+
+    assert list(result.index.date) == [date(2024, 6, 10), date(2024, 6, 11)]
+
+
+def test_fetch_with_cache_odrzuca_swiece_z_dzisiejsza_data_lse(tmp_path) -> None:
+    """Zasada dowodu pozytywnego: sesja LSE mogła jeszcze trwać w momencie fetcha -
+    dzisiejszy bar nie trafia ani do cache, ani do zwróconego wyniku."""
+    cache = ParquetCache(tmp_path)
+    today_london = datetime.now(ZoneInfo("Europe/London")).date()
+    yesterday = today_london - timedelta(days=1)
+
+    class _TodayIncludingProvider:
+        def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+            idx = pd.DatetimeIndex(
+                [pd.Timestamp(yesterday, tz="UTC"), pd.Timestamp(today_london, tz="UTC")]
+            )
+            return pd.DataFrame(
+                {"open": [1.0, 2.0], "high": [1.0, 2.0], "low": [1.0, 2.0],
+                 "close": [1.0, 2.0], "volume": [10, 20]},
+                index=idx,
+            )
+
+    df = fetch_with_cache(_TodayIncludingProvider(), cache, "X", "1d", yesterday, today_london)
+
+    assert today_london not in df.index.date
+    assert yesterday in df.index.date
+
+    cached = cache.load("X", "1d")
+    assert today_london not in cached.index.date
+    assert yesterday in cached.index.date
+
+
+# --- wpięcie repair_ohlcv: wynik naprawiony, plik cache zostaje surowy ---
+
+
+def test_fetch_with_cache_zwraca_naprawione_dane_ale_nie_modyfikuje_pliku_cache(tmp_path) -> None:
+    cache = ParquetCache(tmp_path)
+
+    class _HighLtLowProvider:
+        def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+            idx = pd.DatetimeIndex(["2024-01-05"], tz="UTC")
+            return pd.DataFrame(
+                {"open": [1.0], "high": [1.0], "low": [1.0001], "close": [1.0], "volume": [10]},
+                index=idx,
+            )
+
+    df = fetch_with_cache(_HighLtLowProvider(), cache, "X", "1d", date(2024, 1, 5), date(2024, 1, 5))
+
+    ts = df.index[0]
+    assert df.loc[ts, "high"] >= df.loc[ts, "low"]  # zwrócony wynik naprawiony
+
+    raw_cached = cache.load("X", "1d")
+    assert raw_cached.loc[ts, "low"] == pytest.approx(1.0001)  # plik cache nietknięty, surowy

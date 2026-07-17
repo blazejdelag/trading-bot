@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from data.providers import DataProvider, OHLCV_COLUMNS
+from data.repair import repair_ohlcv
+
+_LSE_TZ = ZoneInfo("Europe/London")
 
 
 @dataclass
@@ -94,6 +98,20 @@ def _missing_ranges(
     return []
 
 
+def _drop_todays_incomplete_session(df: pd.DataFrame, now: datetime | None = None) -> pd.DataFrame:
+    """Odrzuca bar z dzisiejszą datą wg kalendarza Europe/London (LSE).
+
+    Zasada dowodu pozytywnego (jak first_available): sesja mogła jeszcze
+    trwać w momencie fetcha, więc dzień jest "zakończony" (bezpieczny do
+    utrwalenia na stałe) dopiero gdy przestaje być "dziś" wg tego kalendarza -
+    to pomija założenia o dokładnej godzinie zamknięcia/DST/opóźnieniu
+    dostawcy danych. Bar dociągany jest ponownie i utrwalany przy pierwszym
+    fetchu następnego dnia (Europe/London), gdy nie jest już "dziś".
+    """
+    today_london = (now or datetime.now(_LSE_TZ)).date()
+    return df[df.index.date < today_london]
+
+
 def fetch_with_cache(
     provider: DataProvider,
     cache: ParquetCache,
@@ -130,10 +148,14 @@ def fetch_with_cache(
         combined = pd.concat(parts)
         combined = combined[~combined.index.duplicated(keep="last")].sort_index()
 
+    combined = _drop_todays_incomplete_session(combined)
+
     if fetched_parts:
         cache.save(symbol, timeframe, combined)
         cache.save_meta(symbol, timeframe, meta)
 
     if combined.empty:
         return combined
-    return combined.loc[start.isoformat() : end.isoformat()]
+    result = combined.loc[start.isoformat() : end.isoformat()]
+    repaired, _repairs = repair_ohlcv(result)
+    return repaired

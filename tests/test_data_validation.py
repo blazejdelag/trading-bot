@@ -83,3 +83,31 @@ def test_validate_ohlcv_wykrywa_brakujace_kolumny() -> None:
 
     assert report.missing_columns == ["volume"]
     assert not report.is_valid
+
+
+# --- trzeci stan: naruszenie high<low w granicach tolerancji (data/repair.py) ---
+
+
+def test_validate_ohlcv_naruszenie_w_tolerancji_trafia_do_repairs_nie_do_high_lt_low() -> None:
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "high"] = 1.0
+    df.loc[ts, "low"] = 1.0001  # naruszenie 0.0001, dużo poniżej domyślnej tolerancji 0.05% z ~1.0
+
+    report = validate_ohlcv(df)
+
+    assert ts not in report.high_lt_low
+    assert report.is_valid  # naruszenie w tolerancji NIE psuje is_valid
+    assert any(r.date == ts for r in report.repairs)
+
+
+def test_validate_ohlcv_naruszenie_powyzej_tolerancji_zostaje_w_high_lt_low() -> None:
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "high"] = 0.1  # daleko powyżej progu (istniejący scenariusz)
+
+    report = validate_ohlcv(df)
+
+    assert ts in report.high_lt_low
+    assert not report.is_valid
+    assert report.repairs == []
