@@ -12,6 +12,12 @@ _REQUIRED_RISK_KEYS: dict[str, type | tuple[type, ...]] = {
     "kill_switch_drawdown_pct": (int, float),
 }
 
+_REQUIRED_COSTS_KEYS: dict[str, type | tuple[type, ...]] = {
+    "min_commission_gbp": (int, float),
+    "spread_pct": (int, float),
+    "slippage_pct": (int, float),
+}
+
 
 class ConfigError(Exception):
     """Błąd wczytania lub walidacji konfiguracji."""
@@ -54,6 +60,18 @@ def load_settings(path: str | Path) -> dict[str, Any]:
             raise ConfigError(f"Brak wymaganego klucza 'risk.{key}' w konfiguracji")
         if not isinstance(risk[key], expected_type):
             raise ConfigError(f"Klucz 'risk.{key}' ma niepoprawny typ")
+
+    if "costs" not in data:
+        raise ConfigError("Brak wymaganego klucza 'costs' w konfiguracji")
+    if not isinstance(data["costs"], dict):
+        raise ConfigError("Klucz 'costs' musi być mapą klucz-wartość (dict)")
+
+    costs = data["costs"]
+    for key, expected_type in _REQUIRED_COSTS_KEYS.items():
+        if key not in costs:
+            raise ConfigError(f"Brak wymaganego klucza 'costs.{key}' w konfiguracji")
+        if not isinstance(costs[key], expected_type):
+            raise ConfigError(f"Klucz 'costs.{key}' ma niepoprawny typ")
 
     if "cache_dir" not in data:
         raise ConfigError("Brak wymaganego klucza 'cache_dir' w konfiguracji")
