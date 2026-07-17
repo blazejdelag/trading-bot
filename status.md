@@ -85,6 +85,19 @@
 - [ ] num_trades()
 - [ ] buy_and_hold_equity()
 - [ ] uzupełnić 8 wartości TODO(user) w tests/test_backtest_metrics.py i odblokować @pytest.mark.skip
+## Etap: 1 — Naprawa danych (CC, domyka oba blockery z Etapu 3; czeka na review użytkownika)
+### Blocker: świece high<low (opcja A z propozycji - naprawa w granicach tolerancji)
+- [x] `data/repair.py`: `repair_ohlcv(df, tolerance=0.0005)` - czysta, deterministyczna, idempotentna, przyczynowa (tylko wartości z tego samego bara); poniżej progu naprawia (`high=max(o,h,l,c)`, `low=min(o,h,l,c)`), powyżej - bez zmian
+- [x] `ValidationReport`: nowe pole `repairs` (trzeci stan) - naruszenie w tolerancji NIE ustawia `is_valid=False`, tylko trafia do `repairs`; powyżej progu jak dotychczas w `high_lt_low` + `is_valid=False`
+- [x] wpięcie: `fetch_with_cache` woła `repair_ohlcv` na zwracanym wyniku, PO zapisie do cache - plik parquet zostaje surowy (zweryfikowane testem), tylko to, co dostaje wywołujący, jest naprawione
+- [x] 3 realne przypadki z 2013 (CSPX.L, IBTM.L, IBTS.L) - zweryfikowane z dokładnymi wartościami z cache; **uwaga**: naprawa `low=min(o,h,l,c)`/`high=max(o,h,l,c)` we wszystkich 3 przypadkach koryguje też ODLEGŁE od siebie pole (np. CSPX.L: `low` przesunięte o -0.172, nie tylko o pierwotne naruszenie 0.0002) - formuła naprawia przy okazji drugi, wcześniej niewykrywany problem (open/close poza zakresem [low,high]); widoczne w `RepairRecord.magnitude` per pole
+- [x] pytest: 9/9 (repair.py) + 2/2 (validation.py, trzeci stan) + 3/3 (cache.py, wpięcie)
+### Blocker: świeca zerowa z niedomkniętej sesji
+- [x] reguła (zaproponowana w raporcie): bar z dzisiejszą datą wg kalendarza **Europe/London** (nie UTC/lokalny zegar maszyny) nigdy nie trafia do zapisu w cache - "dziś" przestaje obowiązywać (i bar staje się bezpieczny do utrwalenia) dopiero przy pierwszym fetchu NASTĘPNEGO dnia kalendarzowego Europe/London; brak założeń o dokładnej godzinie zamknięcia LSE/DST/opóźnieniu dostawcy danych
+- [x] `data/cache.py`: `_drop_todays_incomplete_session()`, wpięte w `fetch_with_cache` przed `cache.save()` (i przed zwróceniem wyniku)
+- [x] pytest: 2/2 (unit na regule + integracja przez fetch_with_cache)
+- [ ] **NIE naprawione retroaktywnie**: istniejące zepsute wiersze (CSPX.L, IWDA.L, 2026-07-16, open/high/low=0) nadal siedzą w cache - nowa reguła zapobiega TYLKO przyszłym przypadkom. Guard w `backtest/engine.py::fetch_ohlc` (niezmieniony) nadal by je złapał przy próbie backtestu przez ten zakres dat
+### Do review użytkownika
+- [ ] log decyzji (uzupełni użytkownik po review tego commita)
 ## Blockery
-- Etap 3: świece high<low z Etapu 1 (3 sztuki: CSPX.L 2013-05-24, IBTM.L 2013-05-28, IBTS.L 2013-02-06, różnica ~0.0003) - opcje obsługi przedstawione użytkownikowi, decyzja OTWARTA, NIE wdrożone
-- Etap 3: cache zapisuje niedomkniętą sesję na stałe (patrz odkrycie wyżej) - decyzja użytkownika, NIE wdrożone
+brak nowych - oba blockery Etapu 3 zaadresowane powyżej, czekają na review
