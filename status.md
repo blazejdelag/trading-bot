@@ -33,4 +33,58 @@
 ### Fixy testów (CC, w trakcie implementacji)
 - [x] fix: test_adx_zgodnosc_z_pandas_ta - okno porównania 5*period za wąskie dla adx (ta.adx() wewnętrznie liczy pomocnicze ATR z prenan=True, inaczej niż samodzielne ta.atr()/nasze atr() - seed rekurencji przesunięty o wiersz, zbiega dopiero ok. 20*period); poprawione na 25*period, implementacja użytkownika bez zmian
 - [x] pytest zielony: 51/51 (wszystkie 7 wskaźników zaimplementowane i zweryfikowane)
-## Blockery: brak
+## Etap: 3 — Backtester
+### Spike silnika (CC, timebox ~1h, tylko instalacja tymczasowa `uv run --with`)
+- [x] backtesting.py 0.6.5: import czysty z pandas 3.0.3/numpy 2.2.6 (bez zmian w wersjach), zero warningów/błędów
+- [x] vectorbt 1.1.0: import czysty z pandas 3.0.3, ALE wymusza numpy 2.2.6→2.4.6 i numba 0.61.2→0.66.0 (odjazd od pary zablokowanej w Etapie 2 dla pandas-ta)
+- [x] smoke test SMA(50/200) long-only na CSPX.L (cache, od świecy 600): oba silniki - 6 transakcji, spójne krzywe equity
+- [x] ocena: portfel wielu instrumentów - vectorbt natywnie (`group_by`+`cash_sharing`, zweryfikowane na CSPX.L+IWDA.L wspólną gotówką); backtesting.py brak (1 Backtest = 1 instrument)
+- [x] ocena: prowizja kwotowa z minimum - backtesting.py: `commission` jako callable(size,price), trywialne; vectorbt: `fees`/`fixed_fees` tylko addytywne (nie floor), prawdziwe minimum wymaga `from_order_func` (Numba, dużo więcej kodu)
+- [x] ocena: spread/slippage - oba wspierają (backtesting.py: `spread`; vectorbt: `slippage`)
+- [x] ocena: dostęp do transakcji/equity - oba pełne (`stats['_trades']`/`['_equity_curve']` vs `pf.trades.records_readable`/`pf.value()`)
+- [x] licencje: backtesting.py AGPL-3.0; vectorbt (OSS) Apache-2.0 + Commons Clause (zakaz odsprzedaży jako usługi) - bez wpływu praktycznego przy prywatnym użyciu
+- [x] raport porównawczy przedstawiony użytkownikowi, decyzja silnika: OTWARTA (czeka na użytkownika)
+- [x] część B: potwierdzone z użytkownikiem - metrics.py wzorem wskaźników (szkielet+testy, implementację pisze użytkownik)
+### Dogrywka spike'u: 2 dodatkowe checki pod decyzję o silniku (CC)
+- [x] CHECK1: pełny pytest (52/52) pod wymuszonymi wersjami vectorbt (numpy 2.4.6, numba 0.66.0, llvmlite 0.48.0) - identyczny wynik jak baseline, zero nowych warningów/błędów (tylko znany, już wyciszony Pandas4Warning z pandas_ta)
+- [x] CHECK2: `sl_stop` w vectorbt jako tablica per-bar (2*ATR(14)/close) zamiast stałej - działa poprawnie, exit price = dokładnie entry_price*(1-sl_stop@bar_wejścia) w większości transakcji (potwierdzone też per-symbol w trybie multi-asset group_by+cash_sharing, CSPX.L+IWDA.L)
+- [x] ograniczenie API namierzone: `from_signals` wymaga jawnego `open`/`high`/`low` (nie tylko `close`) żeby stop reagował na przebicie po low - bez OHLC detekcja cichnie do close-only i potrafi w ogóle nie wyzwolić stopu (zaobserwowane: pozycja z 2020-07 zostająca otwarta 6 lat zamiast zamknąć się w tydzień)
+- [x] drugie zjawisko: gdy bar wejścia w stop otwiera się już poniżej poziomu stopu (gap), fill leci po open, nie po teoretycznym poziomie stopu - realistyczne, ale trzeba o tym pamiętać przy testach metryk
+- [x] raport z obu checków przedstawiony użytkownikowi, decyzja silnika nadal OTWARTA
+### Decyzja: silnik = vectorbt 1.1.0 (OSS)
+- [x] uzasadnienie: portfel wielu instrumentów ze wspólnym kapitałem to twardy wymóg (11 ETF), architektonicznie nieosiągalny w backtesting.py; brak floora w prowizji da się obejść, wektoryzacja przyda się pod Etap 4 (walk-forward/sensitivity)
+### Zależności (CC)
+- [x] `uv add vectorbt==1.1.0 numpy==2.4.6 numba==0.66.0 llvmlite==0.48.0` do pyproject.toml (osobny commit)
+- [x] fix: pandas-ta==0.4.71b0 pinuje numba==0.61.2 SZTYWNO (bez zakresu) - koliduje z numba>=0.66 vectorbt; `[tool.uv] override-dependencies` wymusza numba==0.66.0, zweryfikowane pełnym pytest (dev-only zależność, nigdy nie importowana w kodzie produkcyjnym). Ephemeryczne `uv run --with` z Części A tego nie wykryło - realny konflikt widoczny tylko przy `uv add`/pełnej blokadzie
+### config/settings.yaml: sekcja costs (CC)
+- [x] `min_commission_gbp: 1.00` (IBKR Tiered UK, potwierdzone z użytkownikiem), `spread_pct`/`slippage_pct: 0.0005` (placeholder płynności ETF UCITS na LSE, NIE pomiar - do doprecyzowania)
+- [x] walidacja w config/loader.py wzorem sekcji risk + testy
+- [x] **warunek rewizji modelu kosztów**: fixed_fees=floor (bez % komponentu) przestaje realistycznie odzwierciedlać koszty przy zleceniach rzędu **~2000 GBP** (0.05% z 2000 GBP = floor 1 GBP - powyżej tego realna prowizja rośnie z wartością zlecenia, nasz model nie) - do rewizji przed Etapem 5 (position sizing), gdy będą znane realne rozmiary zleceń
+### backtest/engine.py - wrapper na vectorbt (CC)
+- [x] `fetch_ohlc()`: jedyna droga do danych wejściowych, zawsze pełny OHLC (nigdy samo close) - publiczne API strukturalnie nie ma ścieżki "podaj samo close"
+- [x] `run_backtest()`: kontrakt sygnałów wymuszony w silniku (nie u wywołującego) - entries/exits i sl_stop przesunięte o 1 bar, wykonanie po open bara N+1, nigdy po close bara N
+- [x] koszty wyłącznie z `CostConfig` (config/settings.yaml), nigdy hardcode
+- [x] sl_stop jako tablica per-bar od pierwszej wersji
+- [x] multi-asset: zawsze `group_by=True, cash_sharing=True`
+- [x] 12 testów: kontrakt N→open(N+1) (2x), sl_stop z bara sygnału nie wejścia, wspólny kapitał multi-asset, koszty z configu (2x), buy&hold co do grosza (**DoD Etapu 3**), fetch_ohlc (pełny OHLC, wyrównanie dat, brak danych, guard niedodatnich cen, regresja wolumen=0)
+- [x] pytest zielony: 65/65 (wszystko poza metrics.py, patrz niżej)
+- [x] **odkrycie przy budowie (nieplanowane)**: świeca dociągnięta w trakcie trwającej jeszcze sesji potrafi trafić do cache z open/high/low=0 (close/volume częściowo obecne) - zaobserwowane realnie w data/cache/CSPX.L_1d.parquet i IWDA.L_1d.parquet na 2026-07-16. `fetch_ohlc()` ma teraz guard (odrzuca niedodatnie ceny, ValueError czytelny zamiast krypycznego numba crasha w vectorbt) - ale PRZYCZYNA (cache zapisuje niedomkniętą sesję na stałe) nie jest naprawiona. Osobna sprawa od high<low niżej - do decyzji użytkownika, czy fetch_data.py powinien unikać `end=date.today()` albo re-fetchować ostatnie N dni za każdym razem
+### backtest/metrics.py: szkielet + testy (CC) - Implementacje (użytkownik)
+- [x] sygnatury + docstringi (wzór słownie: sharpe roczny z dziennych zwrotów sqrt(252) rf=0 konfigurowalny, sortino z downside deviation, max_drawdown z peak/trough, calmar, profit_factor, expectancy, total_return, cagr, num_trades) + `buy_and_hold_equity()` jako benchmark bez kosztów
+- [x] 24 testy: 16 brzegowych (puste transakcje/same straty/same zyski/stała equity/buy&hold) asertowane wprost z konwencji NaN/0/inf, 8 z TODO(user) @pytest.mark.skip - czekają na ręczne przeliczenie
+- [x] test suite zweryfikowany end-to-end tymczasową implementacją referencyjną (podmieniona i wycofana) - wszystkie 16 nieskipowanych testów przechodzi
+- [x] pytest: test_backtest_metrics.py czerwony (NotImplementedError, 16/16) - oczekiwane; pozostałe moduły zielone (65/65)
+- [ ] sharpe()
+- [ ] sortino()
+- [ ] max_drawdown()
+- [ ] calmar()
+- [ ] profit_factor()
+- [ ] expectancy()
+- [ ] total_return()
+- [ ] cagr()
+- [ ] num_trades()
+- [ ] buy_and_hold_equity()
+- [ ] uzupełnić 8 wartości TODO(user) w tests/test_backtest_metrics.py i odblokować @pytest.mark.skip
+## Blockery
+- Etap 3: świece high<low z Etapu 1 (3 sztuki: CSPX.L 2013-05-24, IBTM.L 2013-05-28, IBTS.L 2013-02-06, różnica ~0.0003) - opcje obsługi przedstawione użytkownikowi, decyzja OTWARTA, NIE wdrożone
+- Etap 3: cache zapisuje niedomkniętą sesję na stałe (patrz odkrycie wyżej) - decyzja użytkownika, NIE wdrożone
