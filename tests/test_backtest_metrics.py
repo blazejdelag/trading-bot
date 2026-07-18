@@ -204,51 +204,42 @@ def test_buy_and_hold_equity_pierwsza_wartosc_rowna_kapitalowi() -> None:
 # Dane wejściowe: _EQUITY (sharpe/sortino/calmar/total_return/cagr) i _TRADES
 # (profit_factor/expectancy) zdefiniowane na górze pliku.
 
-
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_sharpe_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _EQUITY, periods_per_year=252, rf=0.0
+    expected = 4.8935658246365925
     assert metrics.sharpe(_EQUITY, periods_per_year=252, rf=0.0) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_sortino_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _EQUITY, periods_per_year=252, rf=0.0
+    expected = 10.273357906700289
     assert metrics.sortino(_EQUITY, periods_per_year=252, rf=0.0) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_max_drawdown_wartosc_oczekiwana() -> None:
-    expected_value = None  # TODO(user): policz ręcznie z _EQUITY (peak=105 @ 01-02, trough=90 @ 01-04)
+    expected_value = -0.14285714285714285
     result = metrics.max_drawdown(_EQUITY)
     assert result.value == pytest.approx(expected_value)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_calmar_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _EQUITY, periods_per_year=252
+    expected = 4954.613124895636
     assert metrics.calmar(_EQUITY, periods_per_year=252) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_total_return_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _EQUITY (120.0/100.0 - 1)
+    expected = 0.2
     assert metrics.total_return(_EQUITY) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_cagr_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _EQUITY, periods_per_year=252
+    expected = 707.8018749850909
     assert metrics.cagr(_EQUITY, periods_per_year=252) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_profit_factor_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _TRADES (gross_profit=200, gross_loss=150)
+    expected = 1.3333333333333333
     assert metrics.profit_factor(_TRADES) == pytest.approx(expected)
 
 
-@pytest.mark.skip(reason="czeka na ręczne wartości użytkownika")
 def test_expectancy_wartosc_oczekiwana() -> None:
-    expected = None  # TODO(user): policz ręcznie z _TRADES (suma pnl / 4)
+    expected = 12.5
     assert metrics.expectancy(_TRADES) == pytest.approx(expected)
