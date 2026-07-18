@@ -1,8 +1,12 @@
-"""Naprawa drobnych naruszeń OHLC (high < low) w granicach tolerancji.
+"""Naprawa/oczyszczanie OHLCV na ścieżce odczytu (cache zawsze zostaje surowy).
 
-Wyłącznie zaokrąglenia z matematyki auto_adjust (splity/dywidendy) - nie
-uszkodzenia rynkowe. Powyżej progu tolerancji dana pozostaje nietknięta i
-nadal trafia do ValidationReport.high_lt_low (patrz data/validation.py).
+Dwa niezależne mechanizmy:
+- repair_ohlcv: drobne naruszenia high<low w granicach tolerancji - wyłącznie
+  zaokrąglenia z matematyki auto_adjust (splity/dywidendy), nie uszkodzenia
+  rynkowe. Powyżej progu tolerancji dana pozostaje nietknięta i nadal trafia
+  do ValidationReport.high_lt_low (patrz data/validation.py).
+- drop_nonsession_bars: bary bez sesji handlowej (open<=0 ORAZ volume==0) -
+  usuwane w całości, nie naprawiane (patrz docstring funkcji).
 """
 
 from __future__ import annotations
@@ -69,3 +73,41 @@ def repair_ohlcv(
     repaired.loc[repairable, "high"] = new_high
     repaired.loc[repairable, "low"] = new_low
     return repaired, records
+
+
+def drop_nonsession_bars(df: pd.DataFrame) -> tuple[pd.DataFrame, list[pd.Timestamp]]:
+    """Usuwa bary bez sesji handlowej: open<=0 ORAZ volume==0 jednocześnie.
+
+    Obserwowane realnie (IBTM.L: 8 barów, IMEU.L: 29 barów, rozsiane 2009-2010,
+    patrz status.md): dzień bez żadnej transakcji tuż po debiucie ETF-u - brak
+    aukcji otwarcia (open=0), ale high/low/close poprawne (ostatnia znana
+    wycena). To NIE jest uszkodzenie ceny, tylko brak sesji - bar nie niesie
+    żadnej informacji o wykonaniu zlecenia (open jako price=open w silniku
+    byłby fikcyjny, więc nie ma czego naprawiać - bar jest usuwany w całości,
+    nie naprawiany).
+
+    WĄSKI dyskryminator, CELOWO: wyłącznie koniunkcja open<=0 AND volume==0.
+    - Samo volume==0 przy poprawnych cenach to normalny, znany rys danych ETF
+      UCITS na LSE (płynność, obrót OTC) - zostaje bez zmian, NIE jest usuwane.
+    - Samo open<=0 przy volume>0 to realne uszkodzenie ceny na barze z
+      FAKTYCZNYM obrotem - też NIE jest usuwane tutaj (zostaje w danych,
+      trafia do ValidationReport.non_positive_values i dalej do twardego
+      ValueError w backtest/engine.py::fetch_ohlc - nigdy cicho maskowane).
+
+    Nie dotyka pozostałych kolumn (high/low/close) - w zaobserwowanych
+    przypadkach zawsze poprawne; bar zostaje usunięty w całości albo zostaje
+    bez żadnej zmiany wartości (żadnej naprawy "częściowej").
+
+    Parametry:
+        df: OHLCV (kolumny open/volume decydują; wiersz usuwany w całości,
+            gdy spełnia warunek).
+
+    Zwraca:
+        (df bez barów non-session, lista dat usuniętych wierszy - rosnąco,
+        pusta gdy nic nie usunięto). DataFrame wejściowy nie jest modyfikowany
+        (kopia). Deterministyczne i idempotentne - powtórne wywołanie na już
+        oczyszczonych danych nic nie usuwa (maska jest wtedy pusta).
+    """
+    mask = (df["open"] <= 0) & (df["volume"] == 0)
+    dropped_dates = df.index[mask].tolist()
+    return df.loc[~mask].copy(), dropped_dates

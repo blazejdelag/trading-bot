@@ -1,13 +1,20 @@
-"""Testy data/repair.py: naprawa high<low w granicach tolerancji.
+"""Testy data/repair.py: naprawa high<low w granicach tolerancji + drop non-session.
 
 3 realne przypadki z cache (Etap 1, 2013) - wartości przepisane wprost z
 data/cache/{SYMBOL}_1d.parquet (patrz status.md, blocker high<low).
+
+drop_nonsession_bars: 37 realnych barów IBTM.L/IMEU.L (Etap 1 kontynuacja,
+blocker open=0/volume=0) - liczone bezpośrednio z cache.
 """
+
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from data.repair import RepairRecord, repair_ohlcv
+from data.repair import RepairRecord, drop_nonsession_bars, repair_ohlcv
+
+_CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "cache"
 
 
 def _bar(open_: float, high: float, low: float, close: float, volume: float = 1000.0) -> pd.DataFrame:
@@ -126,3 +133,108 @@ def test_repair_brak_naruszen_nie_zmienia_niczego() -> None:
 
     pd.testing.assert_frame_equal(repaired, df)
     assert records == []
+
+
+# --- drop_nonsession_bars: realne przypadki z cache (IBTM.L 8, IMEU.L 29) ---
+
+
+def test_drop_nonsession_bars_ibtm_l_usuwa_dokladnie_8_znanych_barow() -> None:
+    df = pd.read_parquet(_CACHE_DIR / "IBTM.L_1d.parquet")
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert len(dropped) == 8
+    assert len(cleaned) == len(df) - 8
+    assert not ((cleaned["open"] <= 0) & (cleaned["volume"] == 0)).any()
+
+
+def test_drop_nonsession_bars_imeu_l_usuwa_dokladnie_29_znanych_barow() -> None:
+    df = pd.read_parquet(_CACHE_DIR / "IMEU.L_1d.parquet")
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert len(dropped) == 29
+    assert len(cleaned) == len(df) - 29
+    assert not ((cleaned["open"] <= 0) & (cleaned["volume"] == 0)).any()
+
+
+def test_drop_nonsession_bars_symbol_bez_usterek_nic_nie_usuwa() -> None:
+    df = pd.read_parquet(_CACHE_DIR / "CSPX.L_1d.parquet")
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert dropped == []
+    assert len(cleaned) == len(df)
+
+
+# --- wąski dyskryminator: WYŁĄCZNIE open<=0 AND volume==0 (zakaz szerszej reguły) ---
+
+
+def test_drop_nonsession_bars_usuwa_open_zero_i_wolumen_zero() -> None:
+    df = _bar(open_=0.0, high=100.0, low=95.0, close=98.0, volume=0.0)
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert dropped == list(df.index)
+    assert cleaned.empty
+
+
+def test_drop_nonsession_bars_zostawia_sam_wolumen_zero_z_poprawnymi_cenami() -> None:
+    """Zakaz szerszej reguły: samo volume==0 przy poprawnych cenach to normalny,
+    znany rys danych ETF UCITS na LSE (płynność OTC) - NIE jest usuwane."""
+    df = _bar(open_=100.0, high=101.0, low=99.0, close=100.5, volume=0.0)
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert dropped == []
+    pd.testing.assert_frame_equal(cleaned, df)
+
+
+def test_drop_nonsession_bars_zostawia_open_zero_z_wolumenem_dodatnim() -> None:
+    """Realne uszkodzenie ceny na barze z faktycznym obrotem - NIE jest usuwane
+    tutaj (zostaje, trafia dalej do twardego ValueError w fetch_ohlc)."""
+    df = _bar(open_=0.0, high=101.0, low=99.0, close=100.5, volume=1000.0)
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert dropped == []
+    pd.testing.assert_frame_equal(cleaned, df)
+
+
+def test_drop_nonsession_bars_nie_dotyka_sasiednich_swiec() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="D", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "open": [10.0, 0.0, 20.0],
+            "high": [10.5, 11.0, 20.5],
+            "low": [9.5, 11.0, 19.5],
+            "close": [10.2, 11.0, 20.2],
+            "volume": [100.0, 0.0, 300.0],
+        },
+        index=idx,
+    )
+
+    cleaned, dropped = drop_nonsession_bars(df)
+
+    assert dropped == [idx[1]]
+    pd.testing.assert_series_equal(cleaned.loc[idx[0]], df.loc[idx[0]])
+    pd.testing.assert_series_equal(cleaned.loc[idx[2]], df.loc[idx[2]])
+
+
+def test_drop_nonsession_bars_idempotentna() -> None:
+    df = pd.read_parquet(_CACHE_DIR / "IMEU.L_1d.parquet")
+
+    once, _ = drop_nonsession_bars(df)
+    twice, dropped_second_pass = drop_nonsession_bars(once)
+
+    pd.testing.assert_frame_equal(once, twice)
+    assert dropped_second_pass == []
+
+
+def test_drop_nonsession_bars_nie_modyfikuje_wejscia() -> None:
+    df = _bar(open_=0.0, high=100.0, low=95.0, close=98.0, volume=0.0)
+    original = df.copy()
+
+    drop_nonsession_bars(df)
+
+    pd.testing.assert_frame_equal(df, original)
