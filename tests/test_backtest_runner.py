@@ -62,14 +62,25 @@ def test_periods_per_year_1d_to_252() -> None:
     assert periods_per_year("1d") == 252
 
 
-def test_bundle_to_data_odtwarza_per_symbol_ohlc() -> None:
+def test_bundle_to_data_odtwarza_per_symbol_ohlcv() -> None:
     bundle = _bundle({"A": [100.0] * 5, "B": [50.0] * 5}, periods=5)
     data = bundle_to_data(bundle)
 
     assert set(data) == {"A", "B"}
-    assert list(data["A"].columns) == ["open", "high", "low", "close"]
+    assert set(data["A"].columns) >= {"open", "high", "low", "close"}
     assert (data["A"]["high"] > data["A"]["open"]).all()
     assert data["B"]["open"].iloc[0] == 50.0
+
+
+def test_bundle_to_data_zwraca_per_symbol_bez_przeciecia_kolumn() -> None:
+    """bundle_to_data musi brać bundle.per_symbol (pełna historia), NIE
+    bundle.close/open/... (przecięte do wspólnych dat) - inaczej wskaźniki w
+    strategii liczyłyby się na okrojonym oknie zamiast pełnej historii symbolu."""
+    bundle = _bundle({"A": [100.0] * 5, "B": [50.0] * 5}, periods=5)
+
+    data = bundle_to_data(bundle)
+
+    assert data is bundle.per_symbol
 
 
 def test_equal_weight_value_size_to_1_na_n() -> None:
@@ -142,3 +153,24 @@ def test_run_strategy_backtest_stosuje_sizing_1_na_n() -> None:
     # a nie ~1/3 (co byłoby objawem sfinansowania tylko jednej kolumny).
     invested_ratio = (summary.equity.iloc[-1]) / 99_000.0
     assert invested_ratio > 0.95
+
+
+def test_run_strategy_backtest_sygnaly_z_wezszym_indeksem_wyrownuja_sie_do_false_bez_nan() -> None:
+    """Warunek akceptacji blockera (status.md): gdy strategia (licząc wskaźniki na
+    WŁASNEJ historii symbolu, per_symbol) zwróci entries/exits z indeksem WĘŻSZYM
+    niż wspólna siatka run_backtest (np. symbol z barem non-session usuniętym w
+    środku), brakujące dni muszą wyrównać się do False - NIGDY do NaN (bool
+    wyciekający do object -> TypingError w numbie, patrz kontrakt run_backtest)."""
+    bundle = _bundle({"A": [100.0] * 8, "B": [100.0] * 8}, periods=8)
+    common_idx = bundle.close.index
+    narrower_idx = common_idx.delete(3)  # symbol "A" (w strategii) "brakuje" bara 3
+
+    entries = pd.DataFrame(False, index=narrower_idx, columns=["A", "B"])
+    entries.iloc[0, entries.columns.get_loc("A")] = True
+    exits = pd.DataFrame(False, index=narrower_idx, columns=["A", "B"])
+    strat = _FakeStrategy(entries, exits)
+
+    summary = run_strategy_backtest(strat, bundle, _ZERO_COSTS, init_cash=100_000.0)
+
+    assert isinstance(summary, BacktestSummary)  # bez wyjątku (TypingError/ValueError)
+    assert not summary.equity.isna().any()

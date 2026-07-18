@@ -46,18 +46,15 @@ def periods_per_year(timeframe: str) -> int:
 
 
 def bundle_to_data(bundle: OHLCBundle) -> dict[str, pd.DataFrame]:
-    """OHLCBundle (kolumnowy) -> dict symbol -> OHLC df (format strategii, interfaces.md)."""
-    return {
-        s: pd.DataFrame(
-            {
-                "open": bundle.open[s],
-                "high": bundle.high[s],
-                "low": bundle.low[s],
-                "close": bundle.close[s],
-            }
-        )
-        for s in bundle.close.columns
-    }
+    """OHLCBundle -> dict symbol -> OHLCV df (format strategii, interfaces.md).
+
+    Celowo `bundle.per_symbol` (pełna, nieprzycięta historia KAŻDEGO symbolu
+    osobno), NIE `bundle.close`/`open`/... (te są przecięte do wspólnych dat
+    na potrzeby run_backtest - patrz docstring OHLCBundle). Wskaźniki w
+    strategii muszą liczyć się na WŁASNEJ historii symbolu, inaczej scattered
+    braki jednego symbolu (np. bary non-session) dziurawiłyby kalendarz reszty.
+    """
+    return bundle.per_symbol
 
 
 def equal_weight_value_size(init_cash: float, n_symbols: int) -> float:
