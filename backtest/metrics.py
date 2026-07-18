@@ -8,7 +8,10 @@ Kontrakt wspólny dla wszystkich funkcji w tym module:
   (0 wierszy), nigdy None.
 - gdy wynik jest statystycznie niezdefiniowany (pusta lista transakcji, zerowa
   wariancja, dzielenie przez zero straty/drawdown) - zwraca `float("nan")`,
-  nigdy wyjątku.
+  nigdy wyjątku. WYJĄTEK od tej reguły: pusta `equity` - silnik zawsze
+  startuje z init_cash, więc pusta krzywa kapitału to błąd wcześniej w
+  potoku danych, nie statystyczny przypadek brzegowy. Każda funkcja
+  przyjmująca `equity` podnosi wtedy `ValueError` zamiast zwracać NaN.
 - `periods_per_year`: liczba sesji/rok, PARAMETR (nigdy nie hardcoduj 252) -
   domyślnie 252 (dane dzienne, zgodnie z timeframe="1d" z config/settings.yaml).
 
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 
 
@@ -29,6 +33,15 @@ class MaxDrawdown(NamedTuple):
     value: float
     peak_date: pd.Timestamp
     trough_date: pd.Timestamp
+
+
+def _require_nonempty_equity(equity: pd.Series, func_name: str) -> None:
+    """Wspólny guard dla funkcji na `equity` - patrz kontrakt modułu (pusta equity = błąd wyżej)."""
+    if len(equity) == 0:
+        raise ValueError(
+            f"{func_name}: pusta krzywa kapitału — silnik zawsze startuje z "
+            f"init_cash, pusta seria oznacza błąd wyżej"
+        )
 
 
 def sharpe(equity: pd.Series, periods_per_year: int = 252, rf: float = 0.0) -> float:
@@ -45,10 +58,17 @@ def sharpe(equity: pd.Series, periods_per_year: int = 252, rf: float = 0.0) -> f
         rf: ROCZNA stopa wolna od ryzyka (np. 0.02 = 2%), domyślnie 0.0.
 
     Zwraca:
-        float. Gdy len(equity) < 2 lub std(returns) == 0 (stała equity):
-        NaN, nie wyjątek.
+        float. Gdy len(equity) == 1 lub std(returns) == 0 (stała equity):
+        NaN, nie wyjątek. Gdy equity jest PUSTA: ValueError (patrz kontrakt
+        modułu).
     """
-    raise NotImplementedError
+    _require_nonempty_equity(equity, "sharpe")
+    returns = equity.pct_change().dropna()
+    rf_per_period = rf / periods_per_year
+    std = returns.std()
+    if std == 0:
+        return float("nan")
+    return (returns.mean() - rf_per_period) / std * (periods_per_year ** 0.5)
 
 
 def sortino(equity: pd.Series, periods_per_year: int = 252, rf: float = 0.0) -> float:
@@ -67,10 +87,18 @@ def sortino(equity: pd.Series, periods_per_year: int = 252, rf: float = 0.0) -> 
         rf: ROCZNA stopa wolna od ryzyka (np. 0.02 = 2%), domyślnie 0.0.
 
     Zwraca:
-        float. Gdy len(equity) < 2 lub downside_deviation == 0 (brak
-        ujemnych zwrotów albo stała equity): NaN, nie wyjątek.
+        float. Gdy len(equity) == 1 lub downside_deviation == 0 (brak
+        ujemnych zwrotów albo stała equity): NaN, nie wyjątek. Gdy equity
+        jest PUSTA: ValueError (patrz kontrakt modułu).
     """
-    raise NotImplementedError
+    _require_nonempty_equity(equity, "sortino")
+    returns = equity.pct_change().dropna()
+    rf_per_period = rf / periods_per_year
+    downside = returns.clip(upper=0)
+    downside_deviation = np.sqrt(np.mean(downside**2))
+    if downside_deviation == 0:
+        return float("nan")
+    return (returns.mean() - rf_per_period) / downside_deviation * (periods_per_year ** 0.5)
 
 
 def max_drawdown(equity: pd.Series) -> MaxDrawdown:
@@ -88,10 +116,19 @@ def max_drawdown(equity: pd.Series) -> MaxDrawdown:
     Zwraca:
         MaxDrawdown(value, peak_date, trough_date). value <= 0 zawsze
         (0.0 = equity nigdy nie spadła poniżej dotychczasowego szczytu).
-        Gdy len(equity) < 2: value = 0.0, obie daty = equity.index[0]
-        (lub jedyny dostępny indeks) - nie wyjątek.
+        Gdy len(equity) == 1: value = 0.0, obie daty = equity.index[0] -
+        nie wyjątek (statystycznie zdegenerowany, ale poprawny przypadek).
+        Gdy equity jest PUSTA: ValueError - silnik zawsze startuje z
+        init_cash, więc pusta seria oznacza błąd wcześniej w potoku danych,
+        nie przypadek statystycznie niezdefiniowany do cichego zamaskowania.
     """
-    raise NotImplementedError
+    _require_nonempty_equity(equity, "max_drawdown")
+    running_max = equity.cummax()
+    drawdown = (equity - running_max) / running_max
+    value = drawdown.min()
+    trough_date = drawdown.idxmin()
+    peak_date = equity.loc[:trough_date].idxmax()
+    return MaxDrawdown(value, peak_date, trough_date)
 
 
 def calmar(equity: pd.Series, periods_per_year: int = 252) -> float:
@@ -107,7 +144,10 @@ def calmar(equity: pd.Series, periods_per_year: int = 252) -> float:
         float. Gdy max_drawdown == 0 (equity nigdy nie spadła) lub cagr()
         zwraca NaN: NaN, nie wyjątek (dzielenie przez zero).
     """
-    raise NotImplementedError
+    dd = max_drawdown(equity)  # pusta equity: ValueError propaguje się stąd świadomie
+    if dd.value == 0:
+        return float("nan")
+    return cagr(equity, periods_per_year) / abs(dd.value)
 
 
 def profit_factor(trades: pd.DataFrame) -> float:
@@ -125,7 +165,13 @@ def profit_factor(trades: pd.DataFrame) -> float:
         NaN. Gdy gross_loss == 0 i gross_profit > 0 (same zyski, zero
         strat): inf. W pozostałych przypadkach zwykły iloraz, nie wyjątek.
     """
-    raise NotImplementedError
+    if trades.empty:
+        return float("nan")
+    gross_profit = trades['pnl'].where(trades['pnl'] > 0, 0).sum()
+    gross_loss = abs(trades['pnl'].where(trades['pnl'] < 0, 0).sum())
+    if gross_loss == 0:
+        return float("inf") if gross_profit > 0 else float("nan")
+    return gross_profit / gross_loss
 
 
 def expectancy(trades: pd.DataFrame) -> float:
@@ -141,7 +187,7 @@ def expectancy(trades: pd.DataFrame) -> float:
     Zwraca:
         float. Gdy trades puste: NaN, nie wyjątek.
     """
-    raise NotImplementedError
+    return trades['pnl'].mean()
 
 
 def total_return(equity: pd.Series) -> float:
@@ -153,10 +199,13 @@ def total_return(equity: pd.Series) -> float:
         equity: krzywa kapitału.
 
     Zwraca:
-        float (ułamek, np. 0.25 = +25%). Gdy len(equity) < 2: NaN, nie
-        wyjątek.
+        float (ułamek, np. 0.25 = +25%). Gdy len(equity) == 1: NaN, nie
+        wyjątek. Gdy equity jest PUSTA: ValueError (patrz kontrakt modułu).
     """
-    raise NotImplementedError
+    _require_nonempty_equity(equity, "total_return")
+    if len(equity) == 1:
+        return float("nan")
+    return equity.iloc[-1] / equity.iloc[0] - 1
 
 
 def cagr(equity: pd.Series, periods_per_year: int = 252) -> float:
@@ -170,10 +219,16 @@ def cagr(equity: pd.Series, periods_per_year: int = 252) -> float:
         periods_per_year: liczba sesji/rok (252 dla danych dziennych).
 
     Zwraca:
-        float (ułamek, np. 0.10 = +10%/rok). Gdy len(equity) < 2 (years == 0):
-        NaN, nie wyjątek.
+        float (ułamek, np. 0.10 = +10%/rok). Gdy len(equity) == 1
+        (years == 0): NaN, nie wyjątek. Gdy equity jest PUSTA: ValueError
+        (patrz kontrakt modułu).
     """
-    raise NotImplementedError
+    _require_nonempty_equity(equity, "cagr")
+    n_periods = len(equity) - 1
+    if n_periods == 0:
+        return float("nan")
+    years = n_periods / periods_per_year
+    return (equity.iloc[-1] / equity.iloc[0]) ** (1 / years) - 1
 
 
 def num_trades(trades: pd.DataFrame) -> int:
@@ -187,7 +242,7 @@ def num_trades(trades: pd.DataFrame) -> int:
     Zwraca:
         int >= 0. Dla pustego trades: 0.
     """
-    raise NotImplementedError
+    return len(trades)
 
 
 def buy_and_hold_equity(df: pd.DataFrame, capital: float) -> pd.Series:
@@ -204,4 +259,6 @@ def buy_and_hold_equity(df: pd.DataFrame, capital: float) -> pd.Series:
     Zwraca:
         Series indeksowany jak `df`, equity.iloc[0] == capital dokładnie.
     """
-    raise NotImplementedError
+    shares = capital / df['close'].iloc[0]
+    equity = shares * df['close']
+    return equity

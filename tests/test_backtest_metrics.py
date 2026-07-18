@@ -127,6 +127,42 @@ def test_cagr_zbyt_krotka_equity_daje_nan() -> None:
     assert math.isnan(metrics.cagr(_CONST_EQUITY.iloc[:1]))
 
 
+# --- brzegi: pusta equity - ValueError, nie NaN (patrz kontrakt modułu:
+# silnik zawsze startuje z init_cash, pusta equity to błąd wyżej) ---
+
+_EMPTY_EQUITY = pd.Series([], index=pd.DatetimeIndex([]), dtype=float)
+
+
+def test_sharpe_pusta_equity_podnosi_value_error() -> None:
+    with pytest.raises(ValueError):
+        metrics.sharpe(_EMPTY_EQUITY)
+
+
+def test_sortino_pusta_equity_podnosi_value_error() -> None:
+    with pytest.raises(ValueError):
+        metrics.sortino(_EMPTY_EQUITY)
+
+
+def test_max_drawdown_pusta_equity_podnosi_value_error() -> None:
+    with pytest.raises(ValueError):
+        metrics.max_drawdown(_EMPTY_EQUITY)
+
+
+def test_calmar_pusta_equity_propaguje_value_error_z_max_drawdown() -> None:
+    with pytest.raises(ValueError):
+        metrics.calmar(_EMPTY_EQUITY)
+
+
+def test_total_return_pusta_equity_podnosi_value_error() -> None:
+    with pytest.raises(ValueError):
+        metrics.total_return(_EMPTY_EQUITY)
+
+
+def test_cagr_pusta_equity_podnosi_value_error() -> None:
+    with pytest.raises(ValueError):
+        metrics.cagr(_EMPTY_EQUITY)
+
+
 # --- max_drawdown: kształt (bez TODO - geometria jest jednoznaczna z danych) ---
 
 
