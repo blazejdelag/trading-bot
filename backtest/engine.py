@@ -134,6 +134,9 @@ def run_backtest(
     costs: CostConfig,
     sl_stop: pd.DataFrame | pd.Series | float | None = None,
     init_cash: float = 100_000.0,
+    size: float | None = None,
+    size_type: str | None = None,
+    call_seq: str | None = None,
 ) -> vbt.Portfolio:
     """Uruchamia backtest wielu instrumentów naraz ze wspólnym kapitałem.
 
@@ -153,6 +156,17 @@ def run_backtest(
 
     Multi-asset: zawsze `group_by=True, cash_sharing=True` - jeden wspólny
     portfel, jedna krzywa equity, niezależnie od liczby symboli w `ohlc`.
+
+    Sizing (`size`/`size_type`) i `call_seq` są opcjonalne - domyślnie (None)
+    nie są przekazywane do vectorbt, więc zachowanie jest identyczne jak
+    dotychczas (size=inf: pierwsza kolumna zjada całą gotówkę). Zbadane w
+    Etapie 4 (patrz status.md): przy cash_sharing i wielu sygnałach w jednym
+    barze `call_seq='auto'` jest konieczne, by (a) sprzedaże w barze zwalniały
+    gotówkę PRZED kupnami, (b) nie faworyzować kolumn z początku listy
+    uniwersum. Placeholder równych wag 1/N: `size_type='Value'`,
+    `size=init_cash/N` (from_signals w vbt 1.1.0 NIE wspiera TargetPercent,
+    a 'Percent' liczy % z gotówki DOSTĘPNEJ, więc kolejne kupna w barze maleją
+    - nierówne wagi). Runner ustawia to z config/settings.yaml.
     """
     # .shift() na bool-owym DataFrame wprowadza NaN i cichnie podbija dtype do
     # object - .astype(bool) po fillna() jest konieczne, inaczej numba w
@@ -167,6 +181,16 @@ def run_backtest(
     shifted_sl_stop = (
         sl_stop.shift(1).bfill() if isinstance(sl_stop, (pd.Series, pd.DataFrame)) else sl_stop
     )
+
+    # Przekazujemy sizing/call_seq tylko gdy jawnie podane - inaczej zachowanie
+    # jak dotychczas (istniejące testy silnika bez zmian).
+    optional: dict[str, Any] = {}
+    if size is not None:
+        optional["size"] = size
+    if size_type is not None:
+        optional["size_type"] = size_type
+    if call_seq is not None:
+        optional["call_seq"] = call_seq
 
     return vbt.Portfolio.from_signals(
         ohlc.close,
@@ -185,4 +209,5 @@ def run_backtest(
         group_by=True,
         cash_sharing=True,
         freq=_to_pandas_freq(ohlc.timeframe),
+        **optional,
     )

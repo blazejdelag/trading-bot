@@ -179,6 +179,48 @@ def test_run_backtest_buy_and_hold_zgadza_sie_co_do_grosza() -> None:
     assert pf.value().iloc[-1] == pytest.approx(expected_final_equity, abs=0.01)  # co do grosza
 
 
+# --- sizing placeholder (Etap 4): równe wagi 1/N + call_seq='auto' ---
+
+
+def test_run_backtest_value_sizing_daje_rowne_wagi_1_na_n() -> None:
+    """size_type='Value', size=init/N -> każdy z N symboli dostaje dokładnie 1/N
+    kapitału początkowego (równe wagi), niezależnie od kolejności kolumn."""
+    ohlc = _bundle({"A": [100.0] * 6, "B": [100.0] * 6, "C": [100.0] * 6})
+    entries = _signals(["A", "B", "C"], 6, {"A": [0], "B": [0], "C": [0]})  # wszystkie ten sam bar
+    exits = _signals(["A", "B", "C"], 6, {})
+    init_cash, n = 100_000.0, 3
+
+    pf = run_backtest(
+        ohlc, entries, exits, _ZERO_COSTS, init_cash=init_cash,
+        size=init_cash / n, size_type="Value", call_seq="auto",
+    )
+
+    orders = pf.orders.records_readable
+    assert orders["Column"].nunique() == 3  # wszystkie sfinansowane, nie tylko pierwsza kolumna
+    spent = orders["Size"] * orders["Price"]
+    assert (spent - init_cash / n).abs().max() < 1e-6  # każdy dokładnie 1/N
+
+
+def test_run_backtest_call_seq_auto_sprzedaz_przed_kupnem_w_barze() -> None:
+    """call_seq='auto': gdy w jednym barze jeden symbol wychodzi, a drugi wchodzi,
+    sprzedaż zwalnia gotówkę PRZED kupnem - nawet gdy wchodzący (B) jest w
+    kolumnie PRZED wychodzącym (A). Bez 'auto' (kolejność kolumn) B by nie kupił."""
+    # Kolejność kolumn [B, A]: B (wchodzący) przed A (wychodzącym) - najgorszy
+    # przypadek dla domyślnego call_seq.
+    ohlc = _bundle({"B": [100.0] * 8, "A": [100.0] * 8}, periods=8)
+    # A kupuje całą gotówkę (size=inf) na barze 0; A wychodzi i B wchodzi na barze 3.
+    entries = _signals(["B", "A"], 8, {"A": [0], "B": [3]})
+    exits = _signals(["B", "A"], 8, {"A": [3]})
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0, call_seq="auto")
+
+    orders = pf.orders.records_readable
+    b_buys = orders[(orders["Column"] == "B") & (orders["Side"] == "Buy")]
+    assert len(b_buys) == 1
+    # A wyjście: sygnał na barze 3 -> wykonanie na open bara 4; B wchodzi tam samo.
+    assert b_buys.iloc[0]["Timestamp"] == ohlc.close.index[4]
+
+
 # --- fetch_ohlc: gwarancja pełnego OHLC, nigdy samo close ---
 
 
