@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from data.repair import DEFAULT_TOLERANCE, RepairRecord, repair_ohlcv
+from data.repair import DEFAULT_TOLERANCE, RepairRecord, drop_nonsession_bars, repair_ohlcv
 
 REQUIRED_COLUMNS = ["open", "high", "low", "close", "volume"]
 MAX_GAP_DAYS = 5
@@ -20,6 +20,13 @@ class ValidationReport:
     (patrz data/repair.py) trafiają tutaj, NIE do `high_lt_low`, i NIE
     wpływają na `is_valid`. Tylko naruszenia POWYŻEJ tolerancji zostają w
     `high_lt_low` i nadal ustawiają `is_valid=False`, jak dotychczas.
+
+    `dropped_nonsessions` to bary bez sesji handlowej (open<=0 ORAZ volume==0 -
+    patrz data/repair.py::drop_nonsession_bars) - usunięte z danych na ścieżce
+    odczytu (cache pozostaje surowy). Podobnie jak `repairs`, NIE wpływają na
+    `is_valid` - to znany, obsłużony rys danych, nie defekt. `non_positive_values`
+    jest liczone PO usunięciu tych barów, więc nie zawiera ich - bar open<=0 z
+    volume>0 (realne uszkodzenie) nadal trafia do non_positive_values jak dotychczas.
     """
 
     symbol: str
@@ -29,10 +36,11 @@ class ValidationReport:
     high_lt_low: list[pd.Timestamp] = field(default_factory=list)
     missing_columns: list[str] = field(default_factory=list)
     repairs: list[RepairRecord] = field(default_factory=list)
+    dropped_nonsessions: list[pd.Timestamp] = field(default_factory=list)
 
     @property
     def is_valid(self) -> bool:
-        """True, gdy żaden z problemów nie został wykryty (repairs celowo pominięte)."""
+        """True, gdy żaden z problemów nie został wykryty (repairs, dropped_nonsessions celowo pominięte)."""
         return not (
             self.duplicate_dates
             or self.gaps
@@ -73,13 +81,15 @@ def validate_ohlcv(
     duplicate_dates = df.index[df.index.duplicated(keep=False)].unique().tolist()
     gaps = _find_gaps(df.index)
 
+    without_nonsessions, dropped_nonsessions = drop_nonsession_bars(df)
+
     non_positive_values = [
         (ts, col)
         for col in REQUIRED_COLUMNS
-        for ts in df.index[df[col] <= 0]
+        for ts in without_nonsessions.index[without_nonsessions[col] <= 0]
     ]
 
-    repaired_df, repairs = repair_ohlcv(df, tolerance=tolerance)
+    repaired_df, repairs = repair_ohlcv(without_nonsessions, tolerance=tolerance)
     high_lt_low = repaired_df.index[repaired_df["high"] < repaired_df["low"]].tolist()
 
     return ValidationReport(
@@ -89,4 +99,5 @@ def validate_ohlcv(
         non_positive_values=non_positive_values,
         high_lt_low=high_lt_low,
         repairs=repairs,
+        dropped_nonsessions=dropped_nonsessions,
     )

@@ -111,3 +111,33 @@ def test_validate_ohlcv_naruszenie_powyzej_tolerancji_zostaje_w_high_lt_low() ->
     assert ts in report.high_lt_low
     assert not report.is_valid
     assert report.repairs == []
+
+
+# --- czwarty stan: bar bez sesji handlowej (open<=0 AND volume==0, data/repair.py) ---
+
+
+def test_validate_ohlcv_bar_non_session_trafia_do_dropped_nonsessions_nie_do_non_positive() -> None:
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "open"] = 0.0
+    df.loc[ts, "volume"] = 0
+
+    report = validate_ohlcv(df)
+
+    assert ts in report.dropped_nonsessions
+    assert (ts, "open") not in report.non_positive_values
+    assert report.is_valid  # non-session celowo pominięte, jak repairs
+
+
+def test_validate_ohlcv_open_zero_z_wolumenem_dodatnim_zostaje_w_non_positive_values() -> None:
+    """Realne uszkodzenie ceny na barze z faktycznym obrotem (volume>0) - NIE jest
+    non-session, zostaje w non_positive_values jak dotychczas (is_valid=False)."""
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "open"] = 0.0  # volume niezmieniony, dodatni
+
+    report = validate_ohlcv(df)
+
+    assert ts not in report.dropped_nonsessions
+    assert (ts, "open") in report.non_positive_values
+    assert not report.is_valid
