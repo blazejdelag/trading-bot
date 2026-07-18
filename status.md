@@ -112,5 +112,73 @@ DoD (roadmap): buy&hold co do grosza ✓, test look-ahead ✓.
 Otwarte: 8 wartości TODO(user) do ręcznego przeliczenia; zepsute wiersze
 2026-07-16 w cache CSPX.L/IWDA.L nienaprawione retroaktywnie.
 - [x] tag stage-3-backtest
+## Etap: 4 — Strategie (krok 1: pipeline end-to-end na jednej strategii)
+Tryb edukacyjny: CC robi szkielet + testy + infrastrukturę, logikę sygnałów
+pisze UŻYTKOWNIK. Bez walk-forwardu, bez pozostałych rodzin, bez optymalizacji.
+### Decyzje (potwierdzone z użytkownikiem)
+- [x] walk-forward: rolling, train 3 lata / test 1 rok / krok 1 rok — MODUŁ
+  DOPIERO W KROKU 2, NIE implementowany teraz (tylko zapis decyzji)
+- [x] sizing placeholder: równe wagi, max 1/N kapitału POCZĄTKOWEGO na pozycję;
+  N = liczba symboli w uniwersum (config `sizing.scheme=equal_weight`); rewizja
+  w Etapie 5 (fixed-fractional po ATR)
+### strategies/base.py (CC)
+- [x] `Signal` (dataclass) + `BaseStrategy` (ABC, generate_signals) wiernie wg
+  docs/interfaces.md; kontrakt look-ahead (sygnał na N tylko z danych <= N)
+### strategies/trend.py — szkielet (CC) / logika (użytkownik)
+- [x] `TrendStrategy(BaseStrategy)`: EMA(fast)xEMA(slow) + filtr ADX>próg;
+  parametry wyłącznie z configu (`from_settings`), bez hardcode
+- [x] `compute_signals()` — zwektoryzowane entries/exits (bool) na PEŁNEJ
+  historii, wejście do run_backtest; ciało = raise NotImplementedError
+- [x] `generate_signals()` — szkielet trybu live (Etap 6); ciało = raise
+  NotImplementedError (backtest używa compute_signals, nie tej metody)
+- [ ] `compute_signals()` — IMPLEMENTACJA (użytkownik)
+- [ ] `generate_signals()` — IMPLEMENTACJA (użytkownik, docelowo Etap 6)
+### tests/test_trend_strategy.py (CC)
+- [x] 8 testów; OBOWIĄZKOWE: (a) prefiksowy look-ahead — sygnały na prefiksie
+  == na pełnej historii we wspólnym zakresie; (b) pułapka .shift() na boolach —
+  entries/exits muszą mieć dtype bool (nie object → TypingError w numbie)
+- [x] plus: filtr ADX (entry ⇒ adx>próg), brak hardcode progu/okresów EMA,
+  brzeg (za krótka historia → same False), from_settings
+- [x] zweryfikowane tymczasową impl referencyjną (podmieniona i wycofana); po
+  wycofaniu 7 czerwonych (NotImplementedError) + from_settings zielony
+### Badanie vectorbt cash_sharing / call_seq / sizing (CC, punkt 5)
+- [x] size=inf (dotychczasowe domyślne) + cash_sharing: pierwsza kolumna zjada
+  całą gotówkę, reszta bez wejścia; call_seq='default' faworyzuje kolumny z
+  POCZĄTKU listy uniwersum (arbitralne — zależne od kolejności symboli)
+- [x] size_type='Percent' 1/N liczy % z gotówki DOSTĘPNEJ → kolejne kupna w
+  barze maleją (33/22/15k dla 3 symboli) = NIErówne wagi; from_signals w vbt
+  1.1.0 NIE wspiera TargetPercent (tylko Amount/Value/Percent)
+- [x] DECYZJA: równe wagi 1/N = `size_type='Value'`, `size=init_cash/N` (dokładne
+  równe wagi, potwierdzone testem); `call_seq='auto'` KONIECZNE — sprzedaże w
+  barze zwalniają gotówkę PRZED kupnami niezależnie od kolejności kolumn
+  (rotacja pozycji przy pełnym zaangażowaniu)
+### backtest/engine.py (CC)
+- [x] `run_backtest`: additive `size`/`size_type`/`call_seq` (domyślnie None →
+  nieprzekazywane do vectorbt, zachowanie i istniejące testy bez zmian); +2 testy
+  (równe wagi Value 1/N; call_seq='auto' sprzedaż-przed-kupnem przy najgorszej
+  kolejności kolumn)
+### config (CC)
+- [x] settings.yaml: `strategy.trend` (EMA 50/200, ADX 14, próg 25) + `sizing.scheme`
+- [x] loader: walidacja strategy.trend (typy; bool odrzucany jawnie) i sizing.scheme
+  (dozwolone schematy) + testy
+### Runner (CC)
+- [x] `backtest/runner.py`: pipeline sygnały → run_backtest → metryki + benchmark
+  buy&hold; strategia WSTRZYKIWANA (Protocol) → plumbing testowalny bez logiki
+  sygnałów; annualizacja z timeframe (1d=252); mapowanie transakcji vectorbt →
+  kontrakt metrics; benchmark = równoważony kup-i-trzymaj bez kosztów
+- [x] `scripts/run_strategy.py`: cienki CLI, tabela strategia vs buy&hold
+- [x] 7 testów runnera (atrapa strategii, syntetyczne sygnały); zweryfikowane też
+  na realnym cache — przebieg na 11 ETF (zero sieci) dochodzi dokładnie do
+  compute_signals (czeka na implementację użytkownika)
+- [x] pytest: 121 zielonych + 7 czerwonych (compute_signals — oczekiwane)
 ## Blockery
-brak
+### Blocker danych (nowy — wykryty przy spinaniu runnera na uniwersum)
+- [ ] open=0 na wczesnych dniach zero-volume: **IBTM.L** (8 wierszy, do
+  2010-09-20) i **IMEU.L** (29 wierszy, do 2010-12-29) — high/low/close obecne,
+  brak tylko ceny otwarcia (dzień bez transakcji tuż po debiucie). Guard
+  `fetch_ohlc` (Etap 3) odrzuca je jako niedodatnie ceny → backtest od 2005
+  pada. TRZECI rodzaj usterki danych (obok high<low i świecy z niedomkniętej
+  sesji). Runner startujący po 2010-12 działa (zweryfikowane). Do decyzji
+  użytkownika: (a) rozszerzyć data/repair.py (open=0 na zero-volume → np.
+  open=close), (b) start backtestu po 2010-12, (c) poluzować guard. NIE
+  naprawione — Etap 1 / decyzja użytkownika.
