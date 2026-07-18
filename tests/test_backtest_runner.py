@@ -1,0 +1,137 @@
+"""Testy runnera: pipeline sygnały -> silnik -> metryki + benchmark.
+
+Strategia jest atrapą (syntetyczne entries/exits) - sprawdzamy PLUMBING
+(sizing 1/N, wyrównanie, mapowanie transakcji, benchmark, komplet metryk),
+niezależnie od logiki sygnałów TrendStrategy (tę pisze użytkownik).
+"""
+
+import pandas as pd
+import pytest
+
+from backtest.engine import CostConfig, OHLCBundle, run_backtest
+from backtest.runner import (
+    BacktestSummary,
+    bundle_to_data,
+    buy_and_hold_equity,
+    equal_weight_value_size,
+    periods_per_year,
+    run_strategy_backtest,
+    trades_for_metrics,
+)
+from strategies.trend import TrendSignals
+
+_ZERO_COSTS = CostConfig(min_commission_gbp=0.0, spread_pct=0.0, slippage_pct=0.0)
+
+
+def _bundle(prices: dict[str, list[float]], periods: int) -> OHLCBundle:
+    idx = pd.date_range("2024-01-01", periods=periods, freq="B", tz="UTC")
+    o = pd.DataFrame(prices, index=idx)
+    return OHLCBundle(open=o, high=o + 1.0, low=o - 1.0, close=o + 0.5, timeframe="1d")
+
+
+def _sig(columns: list[str], idx: pd.DatetimeIndex, true_at: dict[str, list[int]]) -> pd.DataFrame:
+    df = pd.DataFrame(False, index=idx, columns=columns)
+    for col, rows in true_at.items():
+        for r in rows:
+            df.iloc[r, df.columns.get_loc(col)] = True
+    return df
+
+
+class _FakeStrategy:
+    """Zwraca z góry ustalone entries/exits (bool) - atrapa compute_signals."""
+
+    def __init__(self, entries: pd.DataFrame, exits: pd.DataFrame) -> None:
+        self._entries = entries
+        self._exits = exits
+
+    def compute_signals(self, data: dict[str, pd.DataFrame]) -> TrendSignals:
+        return TrendSignals(entries=self._entries, exits=self._exits)
+
+
+# --- helpery ---
+
+
+def test_periods_per_year_1d_to_252() -> None:
+    assert periods_per_year("1d") == 252
+
+
+def test_bundle_to_data_odtwarza_per_symbol_ohlc() -> None:
+    bundle = _bundle({"A": [100.0] * 5, "B": [50.0] * 5}, periods=5)
+    data = bundle_to_data(bundle)
+
+    assert set(data) == {"A", "B"}
+    assert list(data["A"].columns) == ["open", "high", "low", "close"]
+    assert (data["A"]["high"] > data["A"]["open"]).all()
+    assert data["B"]["open"].iloc[0] == 50.0
+
+
+def test_equal_weight_value_size_to_1_na_n() -> None:
+    assert equal_weight_value_size(100_000.0, 11) == pytest.approx(100_000.0 / 11)
+    with pytest.raises(ValueError):
+        equal_weight_value_size(100_000.0, 0)
+
+
+def test_buy_and_hold_equity_rowne_wagi_startuje_od_kapitalu() -> None:
+    close = pd.DataFrame(
+        {"A": [100.0, 110.0], "B": [50.0, 50.0]},
+        index=pd.date_range("2024-01-01", periods=2, freq="B", tz="UTC"),
+    )
+    eq = buy_and_hold_equity(close, 100_000.0)
+
+    assert eq.iloc[0] == pytest.approx(100_000.0)  # init/N w każdy symbol, suma == init
+    # A +10% na połowie portfela, B bez zmian -> +5% łącznie
+    assert eq.iloc[1] == pytest.approx(105_000.0)
+
+
+def test_trades_for_metrics_tylko_zamkniete_z_kolumna_pnl() -> None:
+    bundle = _bundle({"A": [100.0] * 6}, periods=6)
+    idx = bundle.close.index
+    entries = _sig(["A"], idx, {"A": [0]})
+    exits = _sig(["A"], idx, {"A": [3]})
+    pf = run_backtest(bundle, entries, exits, _ZERO_COSTS, init_cash=100_000.0)
+
+    trades = trades_for_metrics(pf)
+    assert "pnl" in trades.columns
+    assert len(trades) == 1
+    assert set(trades.columns) >= {"symbol", "entry_date", "exit_date", "pnl"}
+
+
+# --- pełny pipeline z atrapą strategii ---
+
+
+def test_run_strategy_backtest_zwraca_komplet_metryk_i_benchmark() -> None:
+    bundle = _bundle({"A": [100.0] * 8, "B": [100.0] * 8, "C": [100.0] * 8}, periods=8)
+    idx = bundle.close.index
+    entries = _sig(["A", "B", "C"], idx, {"A": [0], "B": [0], "C": [0]})
+    exits = _sig(["A", "B", "C"], idx, {})
+    strat = _FakeStrategy(entries, exits)
+
+    summary = run_strategy_backtest(strat, bundle, _ZERO_COSTS, init_cash=100_000.0)
+
+    assert isinstance(summary, BacktestSummary)
+    expected_keys = {
+        "total_return", "cagr", "sharpe", "sortino",
+        "max_drawdown", "calmar", "profit_factor", "expectancy", "num_trades",
+    }
+    assert set(summary.strategy) == expected_keys
+    assert set(summary.benchmark) == expected_keys
+    assert summary.benchmark["num_trades"] == 0  # buy&hold nie ma transakcji
+    # equity startuje od kapitału (sygnał na barze 0 -> wejście dopiero na barze 1)
+    assert summary.equity.iloc[0] == pytest.approx(100_000.0)
+
+
+def test_run_strategy_backtest_stosuje_sizing_1_na_n() -> None:
+    """3 symbole wchodzą w tym samym barze; równe wagi 1/N -> każdy dostaje ~init/3,
+    razem ~cały kapitał (nie tylko pierwsza kolumna)."""
+    bundle = _bundle({"A": [100.0] * 8, "B": [100.0] * 8, "C": [100.0] * 8}, periods=8)
+    idx = bundle.close.index
+    entries = _sig(["A", "B", "C"], idx, {"A": [0], "B": [0], "C": [0]})
+    exits = _sig(["A", "B", "C"], idx, {})
+    strat = _FakeStrategy(entries, exits)
+
+    summary = run_strategy_backtest(strat, bundle, _ZERO_COSTS, init_cash=99_000.0)
+
+    # gotówka niemal w całości zainwestowana równo -> equity blisko kapitału,
+    # a nie ~1/3 (co byłoby objawem sfinansowania tylko jednej kolumny).
+    invested_ratio = (summary.equity.iloc[-1]) / 99_000.0
+    assert invested_ratio > 0.95
