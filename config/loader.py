@@ -18,6 +18,15 @@ _REQUIRED_COSTS_KEYS: dict[str, type | tuple[type, ...]] = {
     "slippage_pct": (int, float),
 }
 
+_REQUIRED_STRATEGY_TREND_KEYS: dict[str, type | tuple[type, ...]] = {
+    "ema_fast": int,
+    "ema_slow": int,
+    "adx_period": int,
+    "adx_threshold": (int, float),
+}
+
+_KNOWN_SIZING_SCHEMES = frozenset({"equal_weight"})
+
 
 class ConfigError(Exception):
     """Błąd wczytania lub walidacji konfiguracji."""
@@ -72,6 +81,33 @@ def load_settings(path: str | Path) -> dict[str, Any]:
             raise ConfigError(f"Brak wymaganego klucza 'costs.{key}' w konfiguracji")
         if not isinstance(costs[key], expected_type):
             raise ConfigError(f"Klucz 'costs.{key}' ma niepoprawny typ")
+
+    if "strategy" not in data:
+        raise ConfigError("Brak wymaganego klucza 'strategy' w konfiguracji")
+    if not isinstance(data["strategy"], dict):
+        raise ConfigError("Klucz 'strategy' musi być mapą klucz-wartość (dict)")
+    if "trend" not in data["strategy"]:
+        raise ConfigError("Brak wymaganego klucza 'strategy.trend' w konfiguracji")
+    if not isinstance(data["strategy"]["trend"], dict):
+        raise ConfigError("Klucz 'strategy.trend' musi być mapą klucz-wartość (dict)")
+
+    trend = data["strategy"]["trend"]
+    for key, expected_type in _REQUIRED_STRATEGY_TREND_KEYS.items():
+        if key not in trend:
+            raise ConfigError(f"Brak wymaganego klucza 'strategy.trend.{key}' w konfiguracji")
+        # bool jest podklasą int - odrzucamy jawnie, żeby true/false nie udawało okresu
+        if isinstance(trend[key], bool) or not isinstance(trend[key], expected_type):
+            raise ConfigError(f"Klucz 'strategy.trend.{key}' ma niepoprawny typ")
+
+    if "sizing" not in data:
+        raise ConfigError("Brak wymaganego klucza 'sizing' w konfiguracji")
+    if not isinstance(data["sizing"], dict):
+        raise ConfigError("Klucz 'sizing' musi być mapą klucz-wartość (dict)")
+    scheme = data["sizing"].get("scheme")
+    if scheme not in _KNOWN_SIZING_SCHEMES:
+        raise ConfigError(
+            f"Klucz 'sizing.scheme' musi być jednym z {sorted(_KNOWN_SIZING_SCHEMES)}, jest {scheme!r}"
+        )
 
     if "cache_dir" not in data:
         raise ConfigError("Brak wymaganego klucza 'cache_dir' w konfiguracji")

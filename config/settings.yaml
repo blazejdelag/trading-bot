@@ -28,4 +28,22 @@ costs:
   spread_pct: 0.0005
   slippage_pct: 0.0005
 
+# Strategia trend (Etap 4): przecięcie EMA szybka/wolna + filtr siły trendu
+# ADX > próg. Wartości podręcznikowe, ZERO optymalizacji (EMA 50/200, ADX 14,
+# próg 25). Timeframe jest osobnym, nadrzędnym parametrem (klucz `timeframe`).
+strategy:
+  trend:
+    ema_fast: 50
+    ema_slow: 200
+    adx_period: 14
+    adx_threshold: 25
+
+# Sizing placeholder (Etap 4, rewizja w Etapie 5): równe wagi, max 1/N
+# kapitału początkowego na pozycję. scheme=equal_weight -> N = liczba symboli
+# w `universe` (teraz 11 -> ~9.09%/pozycja). Runner tłumaczy to na silnik:
+# size_type='Value', size=init_cash/N, call_seq='auto' (patrz status.md,
+# badanie cash_sharing).
+sizing:
+  scheme: equal_weight
+
 cache_dir: "data/cache"
