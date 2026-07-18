@@ -171,14 +171,71 @@ pisze UŻYTKOWNIK. Bez walk-forwardu, bez pozostałych rodzin, bez optymalizacji
   na realnym cache — przebieg na 11 ETF (zero sieci) dochodzi dokładnie do
   compute_signals (czeka na implementację użytkownika)
 - [x] pytest: 121 zielonych + 7 czerwonych (compute_signals — oczekiwane)
+## Etap: 1 — Naprawa danych, ciąg dalszy: blocker barów non-session (CC, domknięty)
+Kontynuacja bloctera z Etapu 4 (open=0 na wczesnych dniach zero-volume,
+IBTM.L/IMEU.L). Decyzja użytkownika: opcja "drop non-sessions" (nie fabrykować
+cen, nie luzować guarda `fetch_ohlc`, cache zawsze surowy).
+### Reguła (potwierdzona z użytkownikiem)
+- [x] `data/repair.py::drop_nonsession_bars()` obok `repair_ohlcv` - usuwa bar
+  w całości gdy `open<=0 ORAZ volume==0` (brak sesji/aukcji otwarcia). WĄSKI
+  dyskryminator, celowo: samo `volume==0` przy poprawnych cenach zostaje
+  (normalny rys danych ETF UCITS na LSE, obrót OTC); samo `open<=0` z
+  `volume>0` (realne uszkodzenie na barze z faktycznym obrotem) też zostaje -
+  trafia dalej do twardego `ValueError`, nigdy cicho maskowane
+- [x] wpięte w `fetch_with_cache` (obok `repair_ohlcv`, PO `cache.save()` -
+  plik parquet zostaje surowy) i w `validate_ohlcv` (nowe pole
+  `ValidationReport.dropped_nonsessions` - czwarty stan, jak `repairs`
+  pominięty w `is_valid`; `non_positive_values` liczone PO dropie)
+- [x] `backtest/engine.py::fetch_ohlc` - ZERO zmian w guardzie (nadal twardy
+  `ValueError` na niedodatnie ceny) - naturalnie już nigdy nie widzi barów
+  non-session, bo są usunięte wcześniej na ścieżce odczytu
+### Warunek akceptacji: dziury per-symbol w multi-asset (CC)
+- [x] **ustalenie przy weryfikacji**: 37 barów ma DZIŚ zerowy wpływ marginalny
+  na wspólną siatkę `run_backtest` w obecnym 11-ETF uniwersum - jest już
+  zdominowana przez najpóźniej notowany ETF (AGGU.L, listing ~2018). Ale to
+  ujawniło ODRĘBNY, ogólniejszy problem: `bundle_to_data()` liczyło wskaźniki
+  na TEJ SAMEJ okrojonej wspólnej siatce dla WSZYSTKICH symboli, marnując
+  ~10 lat historii CSPX.L/IWDA.L bez potrzeby (i podatne na przyszłe
+  przypadki scattered braków, gdyby zmieniło się uniwersum)
+- [x] naprawa ogólna: `OHLCBundle.per_symbol` (nowe pole) - pełna, nieprzycięta
+  historia KAŻDEGO symbolu osobno, dokładnie to co `fetch_ohlc` już liczyło
+  wewnętrznie przed przecięciem (wcześniej odrzucane). `open/high/low/close`
+  (przecięte) zostają WYŁĄCZNIE do `run_backtest` (vectorbt+cash_sharing
+  wymaga jednej siatki). `bundle_to_data()` zwraca `per_symbol` wprost
+- [x] `strategies/trend.py::compute_signals` docstring wzmocniony (bez zmiany
+  w `NotImplementedError`): licz `ema()`/`adx()` per symbol na WŁASNYM
+  indeksie, dopiero potem łącz (unia, nie przecięcie) - inaczej cudzy brak
+  cicho zniekształca wygładzanie Wildera wszystkich (`ewm` nie zna odstępów
+  kalendarzowych)
+- [x] dowód empiryczny (w obie strony): implementacja referencyjna
+  per-symbol-first przechodzi wszystkie testy; TA SAMA implementacja ale
+  intersect-first (jak dawniej) daje inny wynik na 247/3646 wierszach dla
+  IWDA.L (ma 247 dat, których CSPX.L nie ma) - test faktycznie łapie błąd
+### Testy (CC)
+- [x] 9 testów `drop_nonsession_bars`: 8+29 realnych barów IBTM.L/IMEU.L
+  usuniętych ze śladem; symbol bez usterek nietknięty; wąski dyskryminator
+  (oba warunki osobno NIE usuwają); przyczynowość; idempotencja; brak mutacji
+- [x] 2 testy `validate_ohlcv`: `dropped_nonsessions` (nie `non_positive_values`,
+  `is_valid=True`); `open<=0` z `volume>0` nadal w `non_positive_values`
+- [x] 2 testy `fetch_with_cache`: bar znika ze zwróconego wyniku, cache surowy;
+  idempotencja na drugim wywołaniu
+- [x] regresja złapana w locie: fixture `_make_frame()` (`range(n)`) miał
+  `open=volume=0` na pierwszym wierszu - przypadkowo pasował do nowego
+  dyskryminatora; fix `range(1, n+1)`
+- [x] 3 testy `fetch_ohlc`: bar non-session usuwany po cichu (nie odrzuca -
+  regresja dawnego blockera); czysty symbol NIE traci dni przez brak u innego
+  symbolu (syntetyczny dowód); integracja na realnym cache 11 ETF (zero
+  sieci) - IBTM.L/IMEU.L tracą dokładnie 8/29 wierszy, CSPX.L zachowuje
+  DOKŁADNIE tyle ile jego własny surowy plik cache
+- [x] 2 testy `runner`: `bundle_to_data` zwraca `per_symbol` wprost; sygnały
+  z węższym indeksem wyrównują się w `run_strategy_backtest` do `False`,
+  nigdy `NaN`
+- [x] 1 test `trend_strategy` (nowy, obowiązkowy obok pozostałych 8): IWDA.L
+  liczony samodzielnie == IWDA.L liczony razem z CSPX.L, na własnych datach
+- [x] zweryfikowane end-to-end przez `scripts/run_strategy.py`/`run_from_settings`:
+  pełna historia od 2005 (nie tylko od 2010-12 jak w tymczasowym obejściu)
+  dochodzi dokładnie do `compute_signals`
+- [x] pytest: 139 zielonych + 8 czerwonych (`compute_signals` + 1 nowy
+  obowiązkowy test — oczekiwane, czekają na implementację użytkownika)
 ## Blockery
-### Blocker danych (nowy — wykryty przy spinaniu runnera na uniwersum)
-- [ ] open=0 na wczesnych dniach zero-volume: **IBTM.L** (8 wierszy, do
-  2010-09-20) i **IMEU.L** (29 wierszy, do 2010-12-29) — high/low/close obecne,
-  brak tylko ceny otwarcia (dzień bez transakcji tuż po debiucie). Guard
-  `fetch_ohlc` (Etap 3) odrzuca je jako niedodatnie ceny → backtest od 2005
-  pada. TRZECI rodzaj usterki danych (obok high<low i świecy z niedomkniętej
-  sesji). Runner startujący po 2010-12 działa (zweryfikowane). Do decyzji
-  użytkownika: (a) rozszerzyć data/repair.py (open=0 na zero-volume → np.
-  open=close), (b) start backtestu po 2010-12, (c) poluzować guard. NIE
-  naprawione — Etap 1 / decyzja użytkownika.
+brak
