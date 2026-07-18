@@ -15,6 +15,7 @@ import pytest
 from backtest.engine import CostConfig, OHLCBundle, fetch_ohlc, run_backtest
 from config.loader import load_settings
 from data.cache import ParquetCache
+from data.providers import YFinanceProvider
 
 _ZERO_COSTS = CostConfig(min_commission_gbp=0.0, spread_pct=0.0, slippage_pct=0.0)
 
@@ -33,7 +34,19 @@ def _bundle(
     high_df = pd.DataFrame(high, index=idx) if high else open_df + 1.0
     low_df = pd.DataFrame(low, index=idx) if low else open_df - 1.0
     close_df = pd.DataFrame(close, index=idx) if close else open_df + 0.5
-    return OHLCBundle(open=open_df, high=high_df, low=low_df, close=close_df, timeframe=timeframe)
+    # Testy w tym pliku celują w run_backtest() (siatka wspólna) - żaden symbol
+    # tu nie ma własnych braków, więc per_symbol to po prostu te same kolumny
+    # rozbite per symbol (bez różnicy względem open/high/low/close).
+    per_symbol = {
+        s: pd.DataFrame(
+            {"open": open_df[s], "high": high_df[s], "low": low_df[s], "close": close_df[s]}
+        )
+        for s in open_df.columns
+    }
+    return OHLCBundle(
+        open=open_df, high=high_df, low=low_df, close=close_df,
+        timeframe=timeframe, per_symbol=per_symbol,
+    )
 
 
 def _signals(columns: list[str], periods: int, true_at: dict[str, list[int]]) -> pd.DataFrame:
@@ -311,3 +324,78 @@ def test_fetch_ohlc_akceptuje_zerowy_wolumen(tmp_path) -> None:
 
     bundle = fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
     assert len(bundle.close) == 5
+
+
+# --- blocker: bar non-session (open=0 AND volume=0) usuwany po cichu, nie odrzuca fetch_ohlc ---
+
+
+def test_fetch_ohlc_usuwa_bar_non_session_zamiast_odrzucac(tmp_path) -> None:
+    """Odróżnienie od test_fetch_ohlc_odrzuca_niedodatnie_ceny: TU volume=0 na tym
+    samym barze co open=0 - bar non-session, drop_nonsession_bars go usuwa PRZED
+    guardem, więc fetch_ohlc NIE podnosi ValueError (dawny blocker, patrz status.md)."""
+    bad = _ohlcv_frame("2024-01-01", 5, base=100.0)
+    bad_col = bad.columns.get_loc("open")
+    vol_col = bad.columns.get_loc("volume")
+    bad.iloc[2, bad_col] = 0.0
+    bad.iloc[2, vol_col] = 0
+
+    provider = _FakeProvider({"A": bad})
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
+
+    assert len(bundle.per_symbol["A"]) == 4  # bar non-session usunięty
+    assert pd.Timestamp("2024-01-03", tz="UTC") not in bundle.per_symbol["A"].index
+
+
+# --- per_symbol: pełna historia, NIE dziurawiona brakami innego symbolu ---
+
+
+def test_fetch_ohlc_per_symbol_nie_traci_dni_z_powodu_brakow_innego_symbolu(tmp_path) -> None:
+    """Symbol A ma dziurę w środku (jeden brakujący dzień) - per_symbol['B'] (czysty)
+    MUSI zachować WSZYSTKIE swoje dni, mimo że wspólna siatka (open/close, do
+    run_backtest) traci ten dzień dla obu. Gdyby wskaźniki liczyły się na wspólnej
+    siatce zamiast per_symbol, brak jednego symbolu cicho zniekształcałby EMA/ADX
+    WSZYSTKICH pozostałych (ewm nie zna odstępów kalendarzowych)."""
+    full_a = _ohlcv_frame("2024-01-01", 10, base=100.0)
+    gappy_a = full_a.drop(full_a.index[5])  # A: brakuje jednego dnia w środku
+    full_b = _ohlcv_frame("2024-01-01", 10, base=50.0)  # B: kompletne
+
+    provider = _FakeProvider({"A": gappy_a, "B": full_b})
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A", "B"], "1d", date(2024, 1, 1), date(2024, 1, 10))
+
+    assert len(bundle.per_symbol["B"]) == 10  # czysty symbol: zero strat przez A
+    assert len(bundle.per_symbol["A"]) == 9   # A: dokładnie swój własny brak
+    assert len(bundle.close) == 9             # wspólna siatka (silnik) traci dzień - to OK, oczekiwane
+
+
+# --- integracja: pełne 11 ETF z realnego cache, koniec z blockera (status.md) ---
+
+
+def test_fetch_ohlc_pelne_11_etf_z_cache_koniec_do_konca_bez_bledu() -> None:
+    """Regresja end-to-end blockera: IBTM.L (8 barów) i IMEU.L (29 barów) non-session
+    wcześniej wywalały fetch_ohlc na całym uniwersum (ValueError). Zero sieci - w
+    całości z cache (Etap 1). Weryfikuje też per_symbol: symbole non-session tracą
+    dokładnie swoje znane liczby wierszy, a CZYSTY symbol (CSPX.L) zachowuje
+    DOKŁADNIE tyle wierszy, ile ma jego własny surowy plik cache (zero cross-
+    -kontaminacji przez braki innych symboli)."""
+    settings = load_settings("config/settings.yaml")
+    cache = ParquetCache(settings["cache_dir"])
+    provider = YFinanceProvider()
+    query_end = date(2026, 7, 15)
+
+    def _raw_rows_in_range(symbol: str) -> int:
+        df = pd.read_parquet(f"data/cache/{symbol}_1d.parquet")
+        return len(df.loc[: query_end.isoformat()])
+
+    bundle = fetch_ohlc(
+        provider, cache, settings["universe"], settings["timeframe"],
+        date(2005, 1, 1), query_end,
+    )
+
+    assert len(bundle.per_symbol["IBTM.L"]) == _raw_rows_in_range("IBTM.L") - 8
+    assert len(bundle.per_symbol["IMEU.L"]) == _raw_rows_in_range("IMEU.L") - 29
+    assert len(bundle.per_symbol["CSPX.L"]) == _raw_rows_in_range("CSPX.L")  # zero strat przez inne symbole
+    assert not bundle.close.empty

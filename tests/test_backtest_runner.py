@@ -26,7 +26,14 @@ _ZERO_COSTS = CostConfig(min_commission_gbp=0.0, spread_pct=0.0, slippage_pct=0.
 def _bundle(prices: dict[str, list[float]], periods: int) -> OHLCBundle:
     idx = pd.date_range("2024-01-01", periods=periods, freq="B", tz="UTC")
     o = pd.DataFrame(prices, index=idx)
-    return OHLCBundle(open=o, high=o + 1.0, low=o - 1.0, close=o + 0.5, timeframe="1d")
+    high, low, close = o + 1.0, o - 1.0, o + 0.5
+    per_symbol = {
+        s: pd.DataFrame(
+            {"open": o[s], "high": high[s], "low": low[s], "close": close[s], "volume": 1000.0}
+        )
+        for s in o.columns
+    }
+    return OHLCBundle(open=o, high=high, low=low, close=close, timeframe="1d", per_symbol=per_symbol)
 
 
 def _sig(columns: list[str], idx: pd.DatetimeIndex, true_at: dict[str, list[int]]) -> pd.DataFrame:

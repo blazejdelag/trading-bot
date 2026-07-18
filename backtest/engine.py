@@ -38,10 +38,25 @@ def _to_pandas_freq(timeframe: str) -> str:
 
 @dataclass
 class OHLCBundle:
-    """Pełny OHLC wielu symboli, wyrównany do wspólnych dat (przecięcie indeksów).
+    """Pełny OHLC wielu symboli - dwie różne siatki dat, do dwóch różnych celów.
 
     Jedyny sposób na zbudowanie tego obiektu to fetch_ohlc() - gwarantuje to,
     że open/high/low/close zawsze idą razem, nigdy samo close.
+
+    `open`/`high`/`low`/`close`: wyrównane do WSPÓLNYCH dat (przecięcie
+    indeksów wszystkich symboli) - WYŁĄCZNIE do run_backtest (vectorbt z
+    cash_sharing/group_by wymaga jednej siatki dat dla całej grupy).
+
+    `per_symbol`: PEŁNA, NIEPRZYCIĘTA historia OHLCV każdego symbolu osobno -
+    dokładnie to, co fetch_with_cache() zwraca po drop_nonsession_bars/
+    repair_ohlcv, bez przecięcia z innymi symbolami. Do liczenia wskaźników w
+    strategii (patrz strategies/trend.py). KRYTYCZNE: scattered braki jednego
+    symbolu (np. bary non-session IBTM.L/IMEU.L, albo zwyczajnie młodszy
+    ticker w uniwersum) NIE mogą dziurawić kalendarz pozostałych, czystych
+    symboli - EMA/ADX liczone na indeksie z dziurami po cudzych brakach
+    cicho zniekształcałyby wygładzanie (ewm nie zna odstępów kalendarzowych,
+    tylko kolejność wierszy). Używać per_symbol do wskaźników, open/high/
+    low/close wyłącznie do run_backtest.
     """
 
     open: pd.DataFrame
@@ -49,6 +64,7 @@ class OHLCBundle:
     low: pd.DataFrame
     close: pd.DataFrame
     timeframe: str
+    per_symbol: dict[str, pd.DataFrame]
 
 
 @dataclass
@@ -78,11 +94,14 @@ def fetch_ohlc(
     start: date,
     end: date,
 ) -> OHLCBundle:
-    """Pobiera pełny OHLC dla symboli przez cache, wyrównany do wspólnych dat.
+    """Pobiera pełny OHLC dla symboli przez cache - dwie siatki dat (patrz OHLCBundle).
 
-    Wyrównanie to przecięcie indeksów (inner join) - symbole z krótszą historią
-    przycinają wspólny zakres. Zgłasza ValueError, gdy którykolwiek symbol nie
-    ma żadnych danych w [start, end].
+    `open`/`high`/`low`/`close` (zwracane): przecięcie indeksów (inner join) -
+    symbole z krótszą historią przycinają wspólny zakres, WYŁĄCZNIE do
+    run_backtest. `per_symbol` (też zwracane): ta sama pobrana historia, ale
+    KAŻDY symbol ZE SWOIM WŁASNYM, nieprzyciętym indeksem - do wskaźników w
+    strategii, patrz docstring OHLCBundle. Zgłasza ValueError, gdy
+    którykolwiek symbol nie ma żadnych danych w [start, end].
     """
     per_symbol: dict[str, pd.DataFrame] = {}
     for symbol in symbols:
@@ -124,6 +143,7 @@ def fetch_ohlc(
         low=_column("low"),
         close=_column("close"),
         timeframe=timeframe,
+        per_symbol=per_symbol,
     )
 
 
