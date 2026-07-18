@@ -74,16 +74,18 @@
 - [x] 24 testy: 16 brzegowych (puste transakcje/same straty/same zyski/stała equity/buy&hold) asertowane wprost z konwencji NaN/0/inf, 8 z TODO(user) @pytest.mark.skip - czekają na ręczne przeliczenie
 - [x] test suite zweryfikowany end-to-end tymczasową implementacją referencyjną (podmieniona i wycofana) - wszystkie 16 nieskipowanych testów przechodzi
 - [x] pytest: test_backtest_metrics.py czerwony (NotImplementedError, 16/16) - oczekiwane; pozostałe moduły zielone (65/65)
-- [ ] sharpe()
-- [ ] sortino()
-- [ ] max_drawdown()
-- [ ] calmar()
-- [ ] profit_factor()
-- [ ] expectancy()
-- [ ] total_return()
-- [ ] cagr()
-- [ ] num_trades()
-- [ ] buy_and_hold_equity()
+- [x] sharpe()
+- [x] sortino()
+- [x] max_drawdown()
+- [x] calmar()
+- [x] profit_factor()
+- [x] expectancy()
+- [x] total_return()
+- [x] cagr()
+- [x] num_trades()
+- [x] buy_and_hold_equity()
+- [x] wszystkie zaimplementowane iteracyjnie (review CC + fix użytkownika per funkcja); 22/22 nieskipowanych testów zielone
+- [x] spójna obsługa pustej equity w całym module: `_require_nonempty_equity()` (wspólny guard) - `sharpe`/`sortino`/`max_drawdown`/`calmar`/`total_return`/`cagr` podnoszą `ValueError` zamiast cichego NaN, bo pusta equity to błąd wyżej (silnik zawsze startuje z init_cash), nie przypadek statystyczny. `trades`-owe funkcje bez zmian (zero transakcji to normalny wynik)
 - [ ] uzupełnić 8 wartości TODO(user) w tests/test_backtest_metrics.py i odblokować @pytest.mark.skip
 ## Etap: 1 — Naprawa danych (CC, domyka oba blockery z Etapu 3; czeka na review użytkownika)
 ### Blocker: świece high<low (opcja A z propozycji - naprawa w granicach tolerancji)
@@ -98,6 +100,17 @@
 - [x] pytest: 2/2 (unit na regule + integracja przez fetch_with_cache)
 - [ ] **NIE naprawione retroaktywnie**: istniejące zepsute wiersze (CSPX.L, IWDA.L, 2026-07-16, open/high/low=0) nadal siedzą w cache - nowa reguła zapobiega TYLKO przyszłym przypadkom. Guard w `backtest/engine.py::fetch_ohlc` (niezmieniony) nadal by je złapał przy próbie backtestu przez ten zakres dat
 ### Do review użytkownika
-- [ ] log decyzji (uzupełni użytkownik po review tego commita)
+- [x] log decyzji: high<low → opcja A (naprawa w tolerancji); świeca zerowa → reguła Europe/London; oba potwierdzone, spójność pustej equity w metrics.py doprecyzowana
+### Podsumowanie Etapu 3
+Silnik: vectorbt 1.1.0 (portfel wielu instrumentów ze wspólnym kapitałem -
+niedostępne w backtesting.py). Wrapper wymusza kontrakt sygnałów (N→open
+N+1) i koszty z configu w jednym miejscu; sl_stop per-bar; multi-asset
+group_by+cash_sharing. 10 funkcji metryk (użytkownik), spójna obsługa
+pustej equity (ValueError, nie NaN). Po drodze zamknięte 2 blockery danych
+z Etapu 1 (high<low w tolerancji, świeca z niedomkniętej sesji LSE).
+DoD (roadmap): buy&hold co do grosza ✓, test look-ahead ✓.
+Otwarte: 8 wartości TODO(user) do ręcznego przeliczenia; zepsute wiersze
+2026-07-16 w cache CSPX.L/IWDA.L nienaprawione retroaktywnie.
+- [x] tag stage-3-backtest
 ## Blockery
-brak nowych - oba blockery Etapu 3 zaadresowane powyżej, czekają na review
+brak
