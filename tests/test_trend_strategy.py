@@ -87,6 +87,30 @@ def test_compute_signals_brak_look_ahead_na_prefiksie() -> None:
     assert full.exits.iloc[:k].equals(prefix.exits)
 
 
+# --- OBOWIĄZKOWE (blocker status.md): wskaźniki liczone per symbol, PRZED wyrównaniem kolumn ---
+
+
+def test_compute_signals_symbol_niezalezny_od_indeksu_innego_symbolu() -> None:
+    """Warunek akceptacji blockera (status.md): dodanie DRUGIEGO symbolu z INNYM
+    (częściowo nakładającym się) indeksem NIE MOŻE zmienić sygnału PIERWSZEGO
+    symbolu na JEGO WŁASNYCH datach. IWDA.L ma 247 dat, których CSPX.L nie ma
+    (dłuższa historia) - implementacja, która najpierw przecina indeksy symboli,
+    a dopiero potem liczy ema()/adx(), przesunęłaby seed rekurencji Wildera dla
+    IWDA.L i dałaby TU inny wynik niż liczony samodzielnie. To jedyny sposób,
+    żeby scattered braki jednego symbolu (np. bary non-session) nie dziurawiły
+    kalendarza reszty i nie zniekształcały ich EMA/ADX."""
+    alone = _strategy().compute_signals({"IWDA.L": _IWDA})
+    together = _strategy().compute_signals({"IWDA.L": _IWDA, "CSPX.L": _CSPX})
+
+    own_dates = alone.entries.index
+    pd.testing.assert_series_equal(
+        alone.entries["IWDA.L"], together.entries["IWDA.L"].reindex(own_dates), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        alone.exits["IWDA.L"], together.exits["IWDA.L"].reindex(own_dates), check_names=False
+    )
+
+
 # --- właściwość: filtr ADX faktycznie działa (entry => ADX > próg) ---
 
 

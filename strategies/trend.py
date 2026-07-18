@@ -76,8 +76,23 @@ class TrendStrategy(BaseStrategy):
         dotrzymać:
 
         WEJŚCIE `data`: symbol -> OHLCV (DatetimeIndex, kolumny open/high/low/
-        close/volume). Wskaźniki bierz z indicators/core.py: ema(close, period)
-        oraz adx(df, period).
+        close/volume). KAŻDY symbol ma SWÓJ WŁASNY, pełny indeks - różne daty
+        debiutu, czasem sporadyczne braki (np. bary non-session usunięte na
+        wcześniejszym etapie, patrz status.md) - to NIE jest wspólna, przycięta
+        siatka. Wskaźniki bierz z indicators/core.py: ema(close, period) oraz
+        adx(df, period).
+
+        KOLEJNOŚĆ OBLICZEŃ (WAŻNE, łatwo to spsuć): licz ema()/adx() dla
+        KAŻDEGO symbolu na JEGO WŁASNYM data[symbol] (własny indeks) - DOPIERO
+        POTEM łącz wyniki symboli w jeden DataFrame (pd.concat({s: ... for s in
+        symbols}, axis=1) naturalnie robi UNIĘ indeksów, to co chcesz). NIGDY
+        nie przycinaj (.intersection()) indeksów symboli PRZED policzeniem
+        wskaźnika. Powód: ema()/adx() to rekurencja po KOLEJNOŚCI wierszy (ewm
+        nie zna odstępów kalendarzowych) - przycięcie kalendarza jednego
+        symbolu do braków INNEGO symbolu cicho zniekształciłoby wygładzanie
+        WSZYSTKICH, mimo że problem dotyczył tylko jednego z nich. Dni, których
+        dany symbol nie ma względem unii, wypełnij po połączeniu jako False w
+        entries/exits DLA TEGO symbolu (nigdy NaN - patrz pułapka dtype niżej).
 
         SYGNAŁ (spec z zadania): dla każdego symbolu wejście LONG na świecy N,
         gdy EMA(fast) przecina EMA(slow) od dołu (trend wzrostowy) ORAZ
@@ -97,8 +112,14 @@ class TrendStrategy(BaseStrategy):
         .fillna(False).astype(bool).
 
         WYJŚCIE `TrendSignals(entries, exits)`: oba to bool DataFrame o
-        kolumnach = symbole z `data` i wspólnym DatetimeIndex (przecięcie
-        indeksów symboli, rosnąco). Ten sam kształt trafia do run_backtest.
+        kolumnach = symbole z `data`. Indeks: UNIA (NIE przecięcie) indeksów
+        wszystkich symboli, rosnąco - naturalny efekt liczenia wskaźników per
+        symbol i łączenia dopiero na końcu (patrz KOLEJNOŚĆ OBLICZEŃ wyżej).
+        Runner (backtest/runner.py) wyrównuje ten wynik do wspólnej siatki
+        run_backtest, wypełniając braki jako False - Twoja odpowiedzialność to
+        upewnić się, że braki per symbol w TWOIM wyniku są tam, gdzie dany
+        symbol FAKTYCZNIE nie ma danych, a nie efektem ubocznym przycięcia do
+        innego symbolu.
         """
         raise NotImplementedError
 
