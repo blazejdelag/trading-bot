@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from data.providers import DataProvider, OHLCV_COLUMNS
-from data.repair import repair_ohlcv
+from data.repair import drop_nonsession_bars, repair_ohlcv
 
 _LSE_TZ = ZoneInfo("Europe/London")
 
@@ -157,5 +157,10 @@ def fetch_with_cache(
     if combined.empty:
         return combined
     result = combined.loc[start.isoformat() : end.isoformat()]
-    repaired, _repairs = repair_ohlcv(result)
+    # Kolejność jak przy repair_ohlcv: transformacje WYŁĄCZNIE na zwracanym
+    # wyniku, PO cache.save() powyżej - plik parquet zostaje surowy. Drop
+    # przed repair (mniej wierszy do naprawy, i usunięty bar nie ma już
+    # szans trafić do high_lt_low).
+    without_nonsessions, _dropped = drop_nonsession_bars(result)
+    repaired, _repairs = repair_ohlcv(without_nonsessions)
     return repaired

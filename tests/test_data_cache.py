@@ -12,13 +12,16 @@ from data.cache import CacheMeta, ParquetCache, _drop_todays_incomplete_session,
 def _make_frame(start: date, end: date) -> pd.DataFrame:
     idx = pd.date_range(start, end, freq="D", tz="UTC")
     n = len(idx)
+    # range(1, n+1), nie range(n): open/volume=0 na pierwszym wierszu wyglądałoby
+    # jak bar non-session (patrz data/repair.py::drop_nonsession_bars) i zostałoby
+    # ciche usunięte - te testy sprawdzają co innego (dociąganie zakresów).
     return pd.DataFrame(
         {
-            "open": range(n),
-            "high": range(n),
-            "low": range(n),
-            "close": range(n),
-            "volume": range(n),
+            "open": range(1, n + 1),
+            "high": range(1, n + 1),
+            "low": range(1, n + 1),
+            "close": range(1, n + 1),
+            "volume": range(1, n + 1),
         },
         index=idx,
     )
@@ -272,3 +275,54 @@ def test_fetch_with_cache_zwraca_naprawione_dane_ale_nie_modyfikuje_pliku_cache(
 
     raw_cached = cache.load("X", "1d")
     assert raw_cached.loc[ts, "low"] == pytest.approx(1.0001)  # plik cache nietknięty, surowy
+
+
+# --- wpięcie drop_nonsession_bars: bar non-session znika z wyniku, cache zostaje surowy ---
+
+
+def test_fetch_with_cache_usuwa_bar_non_session_ale_nie_modyfikuje_pliku_cache(tmp_path) -> None:
+    cache = ParquetCache(tmp_path)
+
+    class _NonSessionProvider:
+        def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+            idx = pd.DatetimeIndex(["2024-01-04", "2024-01-05", "2024-01-08"], tz="UTC")
+            return pd.DataFrame(
+                {
+                    "open": [10.0, 0.0, 12.0],
+                    "high": [10.5, 11.0, 12.5],
+                    "low": [9.5, 11.0, 11.5],
+                    "close": [10.2, 11.0, 12.2],
+                    "volume": [100, 0, 300],
+                },
+                index=idx,
+            )
+
+    df = fetch_with_cache(_NonSessionProvider(), cache, "X", "1d", date(2024, 1, 4), date(2024, 1, 8))
+
+    assert date(2024, 1, 5) not in df.index.date  # bar non-session zniknął ze zwróconego wyniku
+    assert len(df) == 2
+
+    raw_cached = cache.load("X", "1d")
+    assert date(2024, 1, 5) in raw_cached.index.date  # plik cache nietknięty, surowy (3 bary)
+    assert len(raw_cached) == 3
+
+
+def test_fetch_with_cache_drop_nonsession_idempotentny_na_kolejnym_wywolaniu(tmp_path) -> None:
+    """Drugie wywołanie (cache już kompletny, zero zapytań do providera) zwraca
+    ten sam wynik bez bara non-session - drop działa spójnie także z samego cache."""
+    cache = ParquetCache(tmp_path)
+
+    class _NonSessionProvider:
+        def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+            idx = pd.DatetimeIndex(["2024-01-04", "2024-01-05"], tz="UTC")
+            return pd.DataFrame(
+                {"open": [10.0, 0.0], "high": [10.5, 11.0], "low": [9.5, 11.0],
+                 "close": [10.2, 11.0], "volume": [100, 0]},
+                index=idx,
+            )
+
+    df1 = fetch_with_cache(_NonSessionProvider(), cache, "X", "1d", date(2024, 1, 4), date(2024, 1, 5))
+    df2 = fetch_with_cache(_NonSessionProvider(), cache, "X", "1d", date(2024, 1, 4), date(2024, 1, 5))
+
+    pd.testing.assert_frame_equal(df1, df2, check_index_type=False, check_freq=False)
+    assert len(df2) == 1
