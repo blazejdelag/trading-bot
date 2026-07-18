@@ -86,7 +86,7 @@
 - [x] buy_and_hold_equity()
 - [x] wszystkie zaimplementowane iteracyjnie (review CC + fix użytkownika per funkcja); 22/22 nieskipowanych testów zielone
 - [x] spójna obsługa pustej equity w całym module: `_require_nonempty_equity()` (wspólny guard) - `sharpe`/`sortino`/`max_drawdown`/`calmar`/`total_return`/`cagr` podnoszą `ValueError` zamiast cichego NaN, bo pusta equity to błąd wyżej (silnik zawsze startuje z init_cash), nie przypadek statystyczny. `trades`-owe funkcje bez zmian (zero transakcji to normalny wynik)
-- [ ] uzupełnić 8 wartości TODO(user) w tests/test_backtest_metrics.py i odblokować @pytest.mark.skip
+- [x] uzupełnić 8 wartości TODO(user) w tests/test_backtest_metrics.py i odblokować @pytest.mark.skip - wszystkie policzone ręcznie, po drodze kilka poprawionych błędów rachunkowych (znak zwrotów w sharpe, kierunek annualizacji w sortino, mianownik profit_factor); pytest 30/30 w tym pliku, 109/109 w całym projekcie, zero skipów
 ## Etap: 1 — Naprawa danych (CC, domyka oba blockery z Etapu 3; czeka na review użytkownika)
 ### Blocker: świece high<low (opcja A z propozycji - naprawa w granicach tolerancji)
 - [x] `data/repair.py`: `repair_ohlcv(df, tolerance=0.0005)` - czysta, deterministyczna, idempotentna, przyczynowa (tylko wartości z tego samego bara); poniżej progu naprawia (`high=max(o,h,l,c)`, `low=min(o,h,l,c)`), powyżej - bez zmian
