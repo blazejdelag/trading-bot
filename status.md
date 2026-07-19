@@ -131,8 +131,20 @@ pisze UŻYTKOWNIK. Bez walk-forwardu, bez pozostałych rodzin, bez optymalizacji
   historii, wejście do run_backtest; ciało = raise NotImplementedError
 - [x] `generate_signals()` — szkielet trybu live (Etap 6); ciało = raise
   NotImplementedError (backtest używa compute_signals, nie tej metody)
-- [ ] `compute_signals()` — IMPLEMENTACJA (użytkownik)
-- [ ] `generate_signals()` — IMPLEMENTACJA (użytkownik, docelowo Etap 6)
+- [x] `compute_signals()` — IMPLEMENTACJA (użytkownik): entries = przecięcie
+  EMA(fast) nad EMA(slow) od dołu (`~above_shifted & above`) z filtrem
+  `adx > próg`; exits = przecięcie od góry. Iteracyjnie poprawiane pod
+  review CC (indeksowanie serii symbolem, `is`/`==` na bool Series,
+  nadpisywanie wyniku w pętli zamiast akumulacji do słownika per symbol,
+  zgubione przypisanie `.fillna().astype()`) - finalnie 9/9 zielone
+- [ ] `generate_signals()` — ŚWIADOMIE odłożone na Etap 6 (docelowe miejsce
+  wg docstringu): wymaga `stop_loss` z sizingu Etapu 5 i sensu "trybu live"
+  z Brokera Etapu 6 - implementacja teraz byłaby przedwczesnym wejściem w
+  kolejne etapy (zakaz w CLAUDE.md). Po drodze ustalona ważna pułapka na
+  później: `entries.iloc[-1]` (ostatni wiersz UNII wszystkich symboli) może
+  wypaść na dacie, której KONKRETNY symbol nie ma (artefakt `fillna(False)`
+  z `compute_signals`, nie prawdziwy brak sygnału) - trzeba brać ostatnią
+  WŁASNĄ datę z `data[symbol].index`, nie ostatni wiersz `entries`
 ### tests/test_trend_strategy.py (CC)
 - [x] 8 testów; OBOWIĄZKOWE: (a) prefiksowy look-ahead — sygnały na prefiksie
   == na pełnej historii we wspólnym zakresie; (b) pułapka .shift() na boolach —
@@ -235,7 +247,22 @@ cen, nie luzować guarda `fetch_ohlc`, cache zawsze surowy).
 - [x] zweryfikowane end-to-end przez `scripts/run_strategy.py`/`run_from_settings`:
   pełna historia od 2005 (nie tylko od 2010-12 jak w tymczasowym obejściu)
   dochodzi dokładnie do `compute_signals`
-- [x] pytest: 139 zielonych + 8 czerwonych (`compute_signals` + 1 nowy
-  obowiązkowy test — oczekiwane, czekają na implementację użytkownika)
+- [x] pytest: 139 zielonych + 8 czerwonych w momencie zamknięcia tego bloku
+  (`compute_signals` + 1 nowy obowiązkowy test — oczekiwane); po
+  implementacji `compute_signals` przez użytkownika: **147/147 zielonych,
+  zero czerwonych, zero skipów**
+## Etap 4, krok 1 — pierwszy realny przebieg (smoke-test, NIE ocena Bramki 0)
+- [x] `scripts/run_strategy.py` uruchomiony end-to-end na realnym 11-ETF
+  uniwersum (parametry podręcznikowe z configu, zero optymalizacji, zero sieci
+  - cache): wspólny zakres backtestu **2017-11-21 .. 2026-07-17** (krótki,
+  bo zdominowany przez późny listing AGGU.L - patrz badanie cash_sharing
+  wyżej), 21 transakcji, strategia vs buy&hold: total_return 13.1% vs 109.6%,
+  sharpe 0.554 vs 0.940, max_drawdown -4.4% vs -19.2%, profit_factor 1.658
+- [x] interpretacja: mniejszy drawdown niż buy&hold (typowe dla trend-
+  -following, wychodzi w bessach) ale niższy total return (spodziewane bez
+  optymalizacji, na krótkim wspólnym oknie ~9 lat z EMA(50/200) - mało
+  pełnych cykli). To NIE jest ocena względem DoD Etapu 4 (Sharpe OOS>1.2,
+  maxDD<20%, 100+ transakcji) - ta wymaga walk-forwardu (krok 2, jeszcze nie
+  zaimplementowany, świadomie poza zakresem kroku 1)
 ## Blockery
 brak
