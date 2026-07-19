@@ -111,12 +111,18 @@ def _equity_metrics(equity: pd.Series, trades: pd.DataFrame, ppy: int) -> dict[s
 
 @dataclass
 class BacktestSummary:
-    """Wynik przebiegu: metryki strategii vs benchmark (buy&hold) + krzywe equity."""
+    """Wynik przebiegu: metryki strategii vs benchmark (buy&hold) + krzywe equity.
+
+    `trades`: zamknięte transakcje strategii (kontrakt backtest/metrics.py -
+    symbol, entry_date, exit_date, entry_price, exit_price, qty, pnl), po
+    jednym wierszu na transakcję; może być pusty, nigdy None.
+    """
 
     strategy: dict[str, float]
     benchmark: dict[str, float]
     equity: pd.Series
     benchmark_equity: pd.Series
+    trades: pd.DataFrame
 
 
 def run_strategy_backtest(
@@ -165,6 +171,7 @@ def run_strategy_backtest(
         benchmark=_equity_metrics(bench_equity, no_trades, ppy),
         equity=equity,
         benchmark_equity=bench_equity,
+        trades=strat_trades,
     )
 
 

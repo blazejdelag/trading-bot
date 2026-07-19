@@ -16,6 +16,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+import pandas as pd
+
 from backtest.runner import BacktestSummary, run_from_settings
 from config.loader import load_settings
 from data.cache import ParquetCache
@@ -56,6 +58,36 @@ def _print_report(summary: BacktestSummary) -> None:
         print(fmt(r))
 
 
+def _print_trades(summary: BacktestSummary) -> None:
+    trades = summary.trades.sort_values("entry_date")
+    print(f"\nTransakcje ({len(trades)}):")
+    if trades.empty:
+        return
+
+    headers = ("symbol", "wejście", "wyjście", "cena wej.", "cena wyj.", "qty", "pnl")
+    rows = [
+        (
+            str(t.symbol),
+            pd.Timestamp(t.entry_date).date().isoformat(),
+            pd.Timestamp(t.exit_date).date().isoformat(),
+            f"{t.entry_price:.2f}",
+            f"{t.exit_price:.2f}",
+            f"{t.qty:.4f}",
+            f"{t.pnl:.2f}",
+        )
+        for t in trades.itertuples()
+    ]
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+
+    def fmt(values: tuple[str, ...]) -> str:
+        return " | ".join(v.ljust(w) for v, w in zip(values, widths))
+
+    print(fmt(headers))
+    print("-+-".join("-" * w for w in widths))
+    for r in rows:
+        print(fmt(r))
+
+
 def main() -> None:
     settings = load_settings(_PROJECT_ROOT / "config" / "settings.yaml")
     cache = ParquetCache(_PROJECT_ROOT / settings["cache_dir"])
@@ -67,6 +99,7 @@ def main() -> None:
           f"| kapitał: {INIT_CASH:,.0f} | sizing: {settings['sizing']['scheme']} (1/N)")
     print(f"Zakres: {summary.equity.index.min().date()} .. {summary.equity.index.max().date()}\n")
     _print_report(summary)
+    _print_trades(summary)
 
 
 if __name__ == "__main__":
