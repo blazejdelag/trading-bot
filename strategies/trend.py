@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 
 import pandas as pd
 
+from indicators.core import adx, ema
 from strategies.base import BaseStrategy, Signal
 
 
@@ -121,7 +122,28 @@ class TrendStrategy(BaseStrategy):
         symbol FAKTYCZNIE nie ma danych, a nie efektem ubocznym przycięcia do
         innego symbolu.
         """
-        raise NotImplementedError
+        entries_per_symbol = {}
+        exits_per_symbol = {}
+        for s, df in data.items():
+            close = df["close"]
+
+            fast = ema(close, self.ema_fast)
+            slow = ema(close, self.ema_slow)
+            adx_line = adx(df, self.adx_period)
+
+            above = fast > slow
+
+            above_shifted = above.shift(1, fill_value=False)
+
+            entries_per_symbol[s] = ~above_shifted & above & (adx_line > self.adx_threshold)
+            exits_per_symbol[s] = above_shifted & ~above
+
+        entries = pd.concat(entries_per_symbol, axis=1, sort=True)
+        exits = pd.concat(exits_per_symbol, axis=1, sort=True)
+
+        entries = entries.fillna(False).astype(bool)
+        exits = exits.fillna(False).astype(bool)
+        return TrendSignals(entries, exits)
 
     def generate_signals(self, data: dict[str, pd.DataFrame]) -> list[Signal]:
         """Sygnały dla NAJNOWSZEJ świecy każdego symbolu (tryb live) - patrz BaseStrategy.
