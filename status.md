@@ -137,6 +137,14 @@ pisze UŻYTKOWNIK. Bez walk-forwardu, bez pozostałych rodzin, bez optymalizacji
   review CC (indeksowanie serii symbolem, `is`/`==` na bool Series,
   nadpisywanie wyniku w pętli zamiast akumulacji do słownika per symbol,
   zgubione przypisanie `.fillna().astype()`) - finalnie 9/9 zielone
+- [x] `/code-review` (CC, po zaimplementowaniu): zero problemów behawioralnych
+  (logika już zweryfikowana wcześniej iteracyjnie) - drobne kosmetyczne fixy:
+  kolejność importów (`indicators.core` scalone z `strategies.base`, oba
+  first-party), redundantne nawiasy wokół `~above_shifted`/`above`/
+  `above_shifted` usunięte (zweryfikowane empirycznie jako bit-w-bit
+  równoważne - nawiasy wokół `(adx_line > adx_threshold)` ŚWIADOMIE
+  zostawione, bo tam konieczne: `&` wiąże mocniej niż `>` w Pythonie),
+  trailing whitespace. Commit `855e1bf`, pytest bez zmian: 147/147
 - [ ] `generate_signals()` — ŚWIADOMIE odłożone na Etap 6 (docelowe miejsce
   wg docstringu): wymaga `stop_loss` z sizingu Etapu 5 i sensu "trybu live"
   z Brokera Etapu 6 - implementacja teraz byłaby przedwczesnym wejściem w
