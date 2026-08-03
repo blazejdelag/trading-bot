@@ -101,6 +101,27 @@ def test_buy_and_hold_equity_rowne_wagi_startuje_od_kapitalu() -> None:
     assert eq.iloc[1] == pytest.approx(105_000.0)
 
 
+def test_buy_and_hold_equity_symbol_wchodzi_na_wlasnym_debiucie_wczesniej_gotowka() -> None:
+    """Symbol B debiutuje później (unia grid, NaN przed debiutem) - jego 1/N
+    kapitału leży jako PŁASKA gotówka do debiutu, dopiero wtedy kupuje po
+    cenie swojej pierwszej świecy (bez skoku equity w momencie debiutu)."""
+    idx = pd.date_range("2024-01-01", periods=4, freq="B", tz="UTC")
+    close = pd.DataFrame(
+        {
+            "A": [100.0, 100.0, 100.0, 100.0],  # A: bez zmian ceny (izoluje wkład B)
+            "B": [float("nan"), float("nan"), 50.0, 55.0],  # B: debiutuje na barze 2
+        },
+        index=idx,
+    )
+
+    eq = buy_and_hold_equity(close, 100_000.0)
+
+    assert eq.iloc[0] == pytest.approx(100_000.0)  # 50k w A + 50k gotówki za B (przed debiutem)
+    assert eq.iloc[1] == pytest.approx(100_000.0)  # nadal przed debiutem B
+    assert eq.iloc[2] == pytest.approx(100_000.0)  # B kupione dokładnie po cenie debiutu - bez skoku
+    assert eq.iloc[3] == pytest.approx(105_000.0)  # B +10% na połowie portfela -> +5k
+
+
 def test_trades_for_metrics_tylko_zamkniete_z_kolumna_pnl() -> None:
     bundle = _bundle({"A": [100.0] * 6}, periods=6)
     idx = bundle.close.index

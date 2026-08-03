@@ -65,16 +65,28 @@ def equal_weight_value_size(init_cash: float, n_symbols: int) -> float:
 
 
 def buy_and_hold_equity(close: pd.DataFrame, init_cash: float) -> pd.Series:
-    """Benchmark: równoważony kup-i-trzymaj bez kosztów.
+    """Benchmark: równoważony kup-i-trzymaj bez kosztów, każdy symbol na WŁASNYM debiucie.
 
-    init_cash/N w każdy symbol na pierwszej świecy, trzymane do końca; equity to
-    suma po symbolach. Bez prowizji/spreadu - czysty punkt odniesienia (jak
-    metrics.buy_and_hold_equity, ale dla całego koszyka).
+    `close` to unia dat (patrz OHLCBundle) - młodszy symbol ma NaN przed swoją
+    pierwszą świecą. init_cash/N na symbol: PRZED jego debiutem ta kwota leży
+    jako płaska gotówka (nie NaN, nie inwestowana), OD debiutu kupiona po
+    cenie jego pierwszej dostępnej świecy i trzymana - wycena mark-to-market
+    po close, z ffill przez ewentualne wewnętrzne dziury (to wycena, nie
+    egzekucja - patrz run_backtest). equity to suma po symbolach. Bez
+    prowizji/spreadu - czysty punkt odniesienia (jak metrics.buy_and_hold_equity,
+    ale dla całego koszyka i ze świadomością różnych dat debiutu).
     """
     n = close.shape[1]
-    per_symbol = init_cash / n
-    shares = per_symbol / close.iloc[0]
-    return (close * shares).sum(axis=1)
+    per_symbol_cash = init_cash / n
+    contributions = []
+    for symbol in close.columns:
+        prices = close[symbol]
+        first_valid = prices.first_valid_index()
+        shares = per_symbol_cash / prices.loc[first_valid]
+        valued = prices.ffill() * shares
+        before_debut = prices.index < first_valid
+        contributions.append(valued.where(~before_debut, per_symbol_cash))
+    return pd.concat(contributions, axis=1).sum(axis=1)
 
 
 def trades_for_metrics(pf: Any) -> pd.DataFrame:
