@@ -272,5 +272,48 @@ cen, nie luzować guarda `fetch_ohlc`, cache zawsze surowy).
   pełnych cykli). To NIE jest ocena względem DoD Etapu 4 (Sharpe OOS>1.2,
   maxDD<20%, 100+ transakcji) - ta wymaga walk-forwardu (krok 2, jeszcze nie
   zaimplementowany, świadomie poza zakresem kroku 1)
+## Etap 4, krok 1 — ciąg dalszy: unia siatek + egzekucja na własnym kalendarzu
+Kontekst: pakiet niezacommitowany, przepadł przy przepisywaniu historii gita
+(zmiana maila autora, `git filter-repo --force`). Odtworzone z pamięci
+użytkownika, 1:1 z opisem, z commitem po każdym kawałku.
+- [x] `fetch_ohlc` (backtest/engine.py): grid do `run_backtest` to teraz
+  UNIA dat wszystkich symboli (`.union()`+`.reindex()`), nie przecięcie -
+  młodszy symbol dostaje wiodące NaN przed debiutem, wewnętrzna dziura też
+  zostaje NaN, zero ffillowania cen. Koniec z ucinaniem CAŁEGO backtestu do
+  zakresu najpóźniej zadebiutowanego symbolu (poprzednio: AGGU.L, patrz
+  krok 1 wyżej)
+- [x] `_shift_own_calendar` (backtest/engine.py): egzekucja NA WŁASNYM
+  kalendarzu symbolu, nie na wierszu wspólnej unii - sygnał z bara N
+  wykonuje się na open następnej ISTNIEJĄCEJ świecy TEGO symbolu, nigdy nie
+  znika w wewnętrznej dziurze. Dla symbolu bez braków wynik bit-w-bit
+  identyczny z dawnym naiwnym `.shift(1)` (regresja pokryta testem)
+- [x] `_guard_no_orders_on_missing_bars` (backtest/engine.py): ValueError
+  (symbol+data), gdy sygnał mimo wszystko wypadnie na barze z NaN open -
+  vectorbt cicho pomija taki order, to nie może zostać ciche
+- [x] `buy_and_hold_equity` (backtest/runner.py): każdy symbol wchodzi na
+  WŁASNYM debiucie (`first_valid_index`), przed debiutem jego 1/N leży jako
+  płaska gotówka (nie NaN); wewnętrzne dziury po debiucie - ffill wyceny
+  (mark-to-market, nie egzekucja)
+- [x] `BacktestSummary.all_trades` (backtest/runner.py) + flaga `--trades`
+  (scripts/run_strategy.py, domyślnie wyłączona): pełna tabela Open+Closed,
+  suma PnL zamkniętych + niezrealizowany PnL otwartych
+- [x] docstring `run_backtest`: rozróżnienie ffill cen do egzekucji (NIGDZIE)
+  vs wewnętrzny ffill wyceny vectorbt (mark-to-market pozycji, zostaje)
+- [x] testy: 8 nowych (unia+3 symbole schodkowe, dziura wewnętrzna nie gubi
+  sygnału, regresja bit-w-bit bez dziur, guard 2x rzuca + 1x nie rzuca,
+  buy&hold własny debiut, all_trades Open+Closed) - pytest 147→155 zielonych,
+  zero czerwonych
+- [x] przebieg kontrolny (realny cache, `run_from_settings` do 2026-07-17):
+  zakres **2008-01-02..2026-07-17**, **37 transakcji (32 Closed + 5 Open)**,
+  **CNDX.L: 0 transakcji** - zgodne co do liczby z oczekiwaniem sprzed utraty
+- [x] efekt uboczny odnotowany przy okazji (NIE naprawiany teraz, poza
+  zakresem tego odtworzenia): `scripts/run_strategy.py` bez `--trades`
+  woła `date.today()` - żywy fetch potrafi dociągnąć niedomkniętą świecę
+  "dzisiaj" (NaN open/high/low/close mimo realnego wolumenu, różni się od
+  znanego wzorca open=0∧volume=0 z Etapu 1) i zanieczyścić cache wszystkim
+  symbolom jednocześnie; PnL transakcji Open liczone przez vectorbt z
+  ostatniego wiersza `close` wtedy też wychodzi NaN (nie 0, mimo że raport
+  CLI to sumuje jako 0.00 - `sum(skipna=True)` na samych NaN). Cache
+  wyczyszczony ręcznie z tego wiersza podczas tej sesji
 ## Blockery
 brak
