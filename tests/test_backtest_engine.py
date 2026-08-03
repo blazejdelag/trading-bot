@@ -12,7 +12,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from backtest.engine import CostConfig, OHLCBundle, fetch_ohlc, run_backtest
+from backtest.engine import CostConfig, OHLCBundle, _shift_own_calendar, fetch_ohlc, run_backtest
 from config.loader import load_settings
 from data.cache import ParquetCache
 from data.providers import YFinanceProvider
@@ -90,6 +90,60 @@ def test_run_backtest_cena_wejscia_ignoruje_high_low_close_bara_n_plus_1() -> No
 
     order_price = pf.orders.records_readable.iloc[0]["Price"]
     assert order_price == pytest.approx(ohlc.open.loc[entry_bar, "A"])
+
+
+# --- egzekucja na własnym kalendarzu symbolu (unia grid, per-symbol shift) ---
+
+
+def test_run_backtest_dziura_wewnetrzna_sygnal_nie_znika() -> None:
+    """Sygnał tuż przed wewnętrzną dziurą symbolu (bar non-session usunięty) NIE
+    może zniknąć - musi wykonać się na NASTĘPNEJ ISTNIEJĄCEJ świecy tego symbolu,
+    nie na strukturalnie "następnym" wierszu unii (gdzie ten symbol ma NaN)."""
+    idx = pd.date_range("2024-01-01", periods=6, freq="B", tz="UTC")
+    gap_day = idx[2]  # dziura symbolu A dokładnie tu
+    own_idx_a = idx.delete(2)  # własny kalendarz A: bez dnia z dziurą
+
+    open_df = pd.DataFrame({"A": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]}, index=idx)
+    open_df.loc[gap_day, "A"] = float("nan")  # unia: NaN dokładnie na dziurze
+    high_df, low_df, close_df = open_df + 1.0, open_df - 1.0, open_df + 0.5
+
+    per_symbol = {
+        "A": pd.DataFrame(
+            {
+                "open": open_df.loc[own_idx_a, "A"],
+                "high": high_df.loc[own_idx_a, "A"],
+                "low": low_df.loc[own_idx_a, "A"],
+                "close": close_df.loc[own_idx_a, "A"],
+            }
+        )
+    }
+    ohlc = OHLCBundle(
+        open=open_df, high=high_df, low=low_df, close=close_df, timeframe="1d", per_symbol=per_symbol
+    )
+
+    entries = _signals(["A"], 6, {"A": [1]})  # sygnał na barze 1 (dzień przed dziurą)
+    exits = _signals(["A"], 6, {})
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0)
+
+    orders = pf.orders.records_readable
+    assert len(orders) == 1  # sygnał NIE zniknął
+    assert orders.iloc[0]["Timestamp"] == idx[3]  # następna ISTNIEJĄCA świeca A (bar 2 to dziura, pominięta)
+    assert orders.iloc[0]["Price"] == pytest.approx(open_df.loc[idx[3], "A"])
+
+
+def test_shift_own_calendar_bez_dziur_bit_w_bit_jak_naiwny_shift() -> None:
+    """Symbol bez żadnych braków (własny indeks == unia): _shift_own_calendar
+    musi dać wynik bit-w-bit identyczny z naiwnym .shift(1).fillna(False) -
+    regresja bit-w-bit dla przypadku bez dziur (żadna zmiana zachowania)."""
+    idx = pd.date_range("2024-01-01", periods=6, freq="B", tz="UTC")
+    per_symbol = {"A": pd.DataFrame({"close": [1.0] * 6}, index=idx)}
+    signals = _signals(["A"], 6, {"A": [0, 2, 4]})
+
+    shifted = _shift_own_calendar(signals, per_symbol)
+    naive = signals.shift(1).fillna(False).astype(bool)
+
+    pd.testing.assert_frame_equal(shifted, naive)
 
 
 # --- sl_stop tablicowy: wartość z bara SYGNAŁU, nie bara wejścia ---

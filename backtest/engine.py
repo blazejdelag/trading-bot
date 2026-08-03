@@ -152,6 +152,33 @@ def fetch_ohlc(
     )
 
 
+def _shift_own_calendar(signals: pd.DataFrame, per_symbol: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Przesuwa sygnały o 1 bar na WŁASNYM kalendarzu KAŻDEGO symbolu osobno.
+
+    `signals` (entries/exits) jest już wyrównane do unii dat (ohlc.close.index) -
+    ale "1 wiersz dalej" na unii to NIE to samo, co "następna świeca, którą ten
+    symbol faktycznie ma" (unia zawiera dni, w które dany symbol nie handluje:
+    przed debiutem, w wewnętrznej dziurze). Dla każdego symbolu: redukujemy do
+    jego WŁASNEGO indeksu (per_symbol[symbol].index - podzbiór unii z
+    konstrukcji fetch_ohlc), shiftujemy TAM (pomijając cudze dni), dopiero
+    potem wracamy do pełnej unii (brakujące dni = False).
+
+    Efekt: sygnał z bara N wykonuje się na open NASTĘPNEJ ISTNIEJĄCEJ świecy
+    tego symbolu - nigdy nie znika w wewnętrznej dziurze i nigdy nie ląduje na
+    dniu, którego symbol nie ma (pilnuje tego osobno
+    _guard_no_orders_on_missing_bars). Dla symbolu bez żadnych braków (własny
+    indeks == unia) wynik jest bit-w-bit identyczny z naiwnym `.shift(1)`.
+    """
+    union_index = signals.index
+    shifted: dict[str, pd.Series] = {}
+    for symbol in signals.columns:
+        own_index = per_symbol[symbol].index
+        own_signal = signals[symbol].reindex(own_index)
+        own_shifted = own_signal.shift(1, fill_value=False)
+        shifted[symbol] = own_shifted.reindex(union_index, fill_value=False)
+    return pd.DataFrame(shifted, index=union_index)[signals.columns].astype(bool)
+
+
 def run_backtest(
     ohlc: OHLCBundle,
     entries: pd.DataFrame,
@@ -168,11 +195,21 @@ def run_backtest(
     KONTRAKT SYGNAŁÓW (CLAUDE.md): `entries`/`exits` muszą być zdecydowane
     wyłącznie na danych do bara N włącznie (odpowiedzialność wywołującego -
     np. przecięcia SMA liczone na rolling window już to spełniają). Silnik
-    dokłada drugą połowę kontraktu: przesuwa sygnały o 1 bar i wykonuje
-    zlecenia po open bara N+1 (`price=open`), nigdy po close bara N. `sl_stop`,
-    jeśli tablicowy, jest przesuwany tym samym 1 barem - inaczej próg stopu
-    dla wejścia z bara N byłby czytany z bara N+1 (dane nieznane w momencie
-    składania zlecenia na open N+1).
+    dokłada drugą połowę kontraktu: przesuwa sygnały o 1 bar NA WŁASNYM
+    KALENDARZU KAŻDEGO SYMBOLU (patrz _shift_own_calendar - `ohlc.close` to
+    unia dat, "1 wiersz dalej" na unii to nie to samo co "następna świeca tego
+    symbolu") i wykonuje zlecenia po open bara N+1 (`price=open`), nigdy po
+    close bara N. `sl_stop`, jeśli tablicowy, jest przesuwany tym samym 1
+    barem - inaczej próg stopu dla wejścia z bara N byłby czytany z bara N+1
+    (dane nieznane w momencie składania zlecenia na open N+1).
+
+    ZERO FFILLOWANIA CEN DO EGZEKUCJI: `ohlc.open`/`high`/`low`/`close` mają
+    prawdziwe NaN tam, gdzie dany symbol nie ma świecy (przed debiutem, w
+    dziurze) - nigdy nie podstawiamy tam wcześniejszej ceny. To inna sprawa
+    niż wewnętrzny ffill WYCENY w vectorbt (mark-to-market pozycji między
+    barami, do policzenia equity) - ten zostaje, bo dotyczy tylko wyceny
+    już otwartej pozycji, nie ceny, po której cokolwiek się faktycznie
+    wykonuje.
 
     Koszty: `fixed_fees` = `costs.min_commission_gbp` (floor per zlecenie, nie
     procent - patrz status.md, warunek rewizji przy zleceniach ~2000 GBP).
@@ -193,11 +230,8 @@ def run_backtest(
     a 'Percent' liczy % z gotówki DOSTĘPNEJ, więc kolejne kupna w barze maleją
     - nierówne wagi). Runner ustawia to z config/settings.yaml.
     """
-    # .shift() na bool-owym DataFrame wprowadza NaN i cichnie podbija dtype do
-    # object - .astype(bool) po fillna() jest konieczne, inaczej numba w
-    # vectorbt wywala TypingError na "non-precise type array(pyobject, ...)".
-    shifted_entries = entries.shift(1).fillna(False).astype(bool)
-    shifted_exits = exits.shift(1).fillna(False).astype(bool)
+    shifted_entries = _shift_own_calendar(entries, ohlc.per_symbol)
+    shifted_exits = _shift_own_calendar(exits, ohlc.per_symbol)
     # .shift(1) wprowadza NaN w pierwszym wierszu (również gdy sl_stop nie miał
     # go wcześniej) - vectorbt waliduje cały szereg jako "finite" niezależnie
     # od tego, czy w tym wierszu w ogóle pada zlecenie; pierwszy wiersz nigdy
