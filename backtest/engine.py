@@ -179,6 +179,24 @@ def _shift_own_calendar(signals: pd.DataFrame, per_symbol: dict[str, pd.DataFram
     return pd.DataFrame(shifted, index=union_index)[signals.columns].astype(bool)
 
 
+def _guard_no_orders_on_missing_bars(signals: pd.DataFrame, open_: pd.DataFrame, kind: str) -> None:
+    """Podnosi ValueError, gdy przesunięty sygnał wypada na barze bez danych (open=NaN).
+
+    vectorbt cicho POMIJA zlecenie ze zleceniem na NaN cenie zamiast rzucić
+    błąd - taki cichy drop nie może pozostać niezauważony (fałszywe wrażenie,
+    że strategia "nie handlowała" danym symbolem w tym miejscu, zamiast
+    realnie zgubionej transakcji). Wywoływana PO _shift_own_calendar - w
+    normalnym działaniu nigdy nie powinna się wyzwolić, to siatka
+    bezpieczeństwa na wypadek błędu gdzie indziej w pipeline.
+    """
+    missing = signals & open_.isna()
+    if not missing.to_numpy().any():
+        return
+    symbol = missing.any(axis=0).idxmax()
+    ts = missing.index[missing[symbol]][0]
+    raise ValueError(f"{kind}: sygnał na {symbol!r} w {ts} wypada na barze bez danych (open=NaN)")
+
+
 def run_backtest(
     ohlc: OHLCBundle,
     entries: pd.DataFrame,
@@ -232,6 +250,8 @@ def run_backtest(
     """
     shifted_entries = _shift_own_calendar(entries, ohlc.per_symbol)
     shifted_exits = _shift_own_calendar(exits, ohlc.per_symbol)
+    _guard_no_orders_on_missing_bars(shifted_entries, ohlc.open, kind="entry")
+    _guard_no_orders_on_missing_bars(shifted_exits, ohlc.open, kind="exit")
     # .shift(1) wprowadza NaN w pierwszym wierszu (również gdy sl_stop nie miał
     # go wcześniej) - vectorbt waliduje cały szereg jako "finite" niezależnie
     # od tego, czy w tym wierszu w ogóle pada zlecenie; pierwszy wiersz nigdy

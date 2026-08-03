@@ -12,7 +12,14 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from backtest.engine import CostConfig, OHLCBundle, _shift_own_calendar, fetch_ohlc, run_backtest
+from backtest.engine import (
+    CostConfig,
+    OHLCBundle,
+    _guard_no_orders_on_missing_bars,
+    _shift_own_calendar,
+    fetch_ohlc,
+    run_backtest,
+)
 from config.loader import load_settings
 from data.cache import ParquetCache
 from data.providers import YFinanceProvider
@@ -144,6 +151,35 @@ def test_shift_own_calendar_bez_dziur_bit_w_bit_jak_naiwny_shift() -> None:
     naive = signals.shift(1).fillna(False).astype(bool)
 
     pd.testing.assert_frame_equal(shifted, naive)
+
+
+# --- guard: żaden sygnał nie może cicho zniknąć na barze bez danych ---
+
+
+def test_guard_no_orders_on_missing_bars_rzuca_na_entry_z_nan_open() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="B", tz="UTC")
+    open_ = pd.DataFrame({"A": [100.0, float("nan"), 102.0]}, index=idx)
+    entries = pd.DataFrame({"A": [False, True, False]}, index=idx)
+
+    with pytest.raises(ValueError, match="entry"):
+        _guard_no_orders_on_missing_bars(entries, open_, kind="entry")
+
+
+def test_guard_no_orders_on_missing_bars_rzuca_na_exit_z_nan_open() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="B", tz="UTC")
+    open_ = pd.DataFrame({"A": [100.0, float("nan"), 102.0]}, index=idx)
+    exits = pd.DataFrame({"A": [False, True, False]}, index=idx)
+
+    with pytest.raises(ValueError, match="exit"):
+        _guard_no_orders_on_missing_bars(exits, open_, kind="exit")
+
+
+def test_guard_no_orders_on_missing_bars_nie_rzuca_gdy_sygnaly_na_realnych_barach() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="B", tz="UTC")
+    open_ = pd.DataFrame({"A": [100.0, float("nan"), 102.0]}, index=idx)
+    entries = pd.DataFrame({"A": [False, False, True]}, index=idx)  # sygnał na realnym barze, nie na NaN
+
+    _guard_no_orders_on_missing_bars(entries, open_, kind="entry")  # nie rzuca - brak assercji na wyjątek
 
 
 # --- sl_stop tablicowy: wartość z bara SYGNAŁU, nie bara wejścia ---
