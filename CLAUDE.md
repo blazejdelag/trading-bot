@@ -9,6 +9,7 @@ Timeframe jest PARAMETREM z config/settings.yaml (start: "1d") — nigdy nie har
 - Żadne zlecenie nie omija RiskManager.approve().
 - docs/interfaces.md to źródło prawdy o interfejsach — zmiany wyłącznie za zgodą użytkownika.
 - Sekrety tylko w .env — nigdy w kodzie, commitach ani logach.
+- Commit po każdym logicznym kawałku, NIGDY nie kończyć sesji z niezacommitowaną pracą — niezacommitowane zmiany nie są chronione przez git i giną bezpowrotnie przy jakiejkolwiek operacji przepisującej historię (filter-repo, rebase), nawet gdy operacja dotyczy tylko metadanych (np. maila autora). Incydent: 2026-08-04, 6 plików WIP przepadło przy `git filter-repo --force` (zmiana maila w historii), odtwarzane ręcznie z pamięci.
 
 ## Zakazy
 - push --force i przepisywanie historii gita
