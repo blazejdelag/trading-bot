@@ -139,6 +139,55 @@ def test_run_backtest_dziura_wewnetrzna_sygnal_nie_znika() -> None:
     assert orders.iloc[0]["Price"] == pytest.approx(open_df.loc[idx[3], "A"])
 
 
+def test_run_backtest_mlodszy_symbol_wiodace_nan_entries_exits_bool_bez_awarii() -> None:
+    """Symbol B debiutuje później (unia grid: WIODĄCE NaN w open/high/low/close
+    przed debiutem, nie wewnętrzna dziura w środku) - entries/exits na tym
+    odcinku muszą być czyste bool False (fill_value z reindexu runnera), NIE
+    NaN/object (patrz PUŁAPKA DTYPE w strategies/trend.py - inaczej numba w
+    vectorbt wywala TypingError). Zero zleceń przed debiutem B, żaden wyjątek."""
+    idx = pd.date_range("2024-01-01", periods=6, freq="B", tz="UTC")
+    own_idx_b = idx[3:]  # B debiutuje na barze 3 - bary 0..2 to wiodące NaN
+
+    open_df = pd.DataFrame({"A": [100.0] * 6, "B": [float("nan")] * 6}, index=idx)
+    open_df.loc[own_idx_b, "B"] = [50.0, 51.0, 52.0]
+    high_df, low_df, close_df = open_df + 1.0, open_df - 1.0, open_df + 0.5
+
+    per_symbol = {
+        "A": pd.DataFrame(
+            {"open": open_df["A"], "high": high_df["A"], "low": low_df["A"], "close": close_df["A"]}
+        ),
+        "B": pd.DataFrame(
+            {
+                "open": open_df.loc[own_idx_b, "B"],
+                "high": high_df.loc[own_idx_b, "B"],
+                "low": low_df.loc[own_idx_b, "B"],
+                "close": close_df.loc[own_idx_b, "B"],
+            }
+        ),
+    }
+    ohlc = OHLCBundle(
+        open=open_df, high=high_df, low=low_df, close=close_df, timeframe="1d", per_symbol=per_symbol
+    )
+
+    # Kształt jak z runnera (run_strategy_backtest): sygnał strategii na WŁASNYM
+    # indeksie B, reindexowany do unii z fill_value=False na dniach bez danych.
+    entries_own = _signals(["B"], 3, {"B": [0]})  # sygnał na własnym barze 0 = idx[3] (debiut B)
+    entries_own.index = own_idx_b
+    entries = entries_own.reindex(index=idx, columns=["A", "B"], fill_value=False).astype(bool)
+    exits = pd.DataFrame(False, index=idx, columns=["A", "B"])
+
+    assert entries["B"].dtype == bool  # nie object - PUŁAPKA DTYPE (strategies/trend.py)
+    assert not entries.loc[idx[:3], "B"].any()  # zero sygnałów na wiodących NaN, przed debiutem
+
+    pf = run_backtest(ohlc, entries, exits, _ZERO_COSTS, init_cash=100_000.0)  # bez wyjątku
+
+    b_orders = pf.orders.records_readable
+    b_orders = b_orders[b_orders["Column"] == "B"]
+    assert len(b_orders) == 1
+    assert b_orders.iloc[0]["Timestamp"] == idx[4]  # następna świeca B PO barze debiutu (idx[3])
+    assert b_orders.iloc[0]["Price"] == pytest.approx(open_df.loc[idx[4], "B"])
+
+
 def test_shift_own_calendar_bez_dziur_bit_w_bit_jak_naiwny_shift() -> None:
     """Symbol bez żadnych braków (własny indeks == unia): _shift_own_calendar
     musi dać wynik bit-w-bit identyczny z naiwnym .shift(1).fillna(False) -
