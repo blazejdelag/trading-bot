@@ -43,9 +43,13 @@ class OHLCBundle:
     Jedyny sposób na zbudowanie tego obiektu to fetch_ohlc() - gwarantuje to,
     że open/high/low/close zawsze idą razem, nigdy samo close.
 
-    `open`/`high`/`low`/`close`: wyrównane do WSPÓLNYCH dat (przecięcie
-    indeksów wszystkich symboli) - WYŁĄCZNIE do run_backtest (vectorbt z
-    cash_sharing/group_by wymaga jednej siatki dat dla całej grupy).
+    `open`/`high`/`low`/`close`: wyrównane do UNII dat wszystkich symboli
+    (nie przecięcia) - WYŁĄCZNIE do run_backtest (vectorbt z cash_sharing/
+    group_by wymaga jednej siatki dat dla całej grupy). Młodszy symbol (późny
+    debiut) ma wiodące NaN przed swoją pierwszą świecą; wewnętrzna dziura
+    (bar non-session usunięty) też zostaje NaN - ZERO ffillowania cen tutaj.
+    run_backtest wykonuje zlecenia na WŁASNYM kalendarzu symbolu
+    (patrz _shift_own_calendar), więc nigdy nie złoży zlecenia na NaN barze.
 
     `per_symbol`: PEŁNA, NIEPRZYCIĘTA historia OHLCV każdego symbolu osobno -
     dokładnie to, co fetch_with_cache() zwraca po drop_nonsession_bars/
@@ -96,12 +100,13 @@ def fetch_ohlc(
 ) -> OHLCBundle:
     """Pobiera pełny OHLC dla symboli przez cache - dwie siatki dat (patrz OHLCBundle).
 
-    `open`/`high`/`low`/`close` (zwracane): przecięcie indeksów (inner join) -
-    symbole z krótszą historią przycinają wspólny zakres, WYŁĄCZNIE do
-    run_backtest. `per_symbol` (też zwracane): ta sama pobrana historia, ale
-    KAŻDY symbol ZE SWOIM WŁASNYM, nieprzyciętym indeksem - do wskaźników w
-    strategii, patrz docstring OHLCBundle. Zgłasza ValueError, gdy
-    którykolwiek symbol nie ma żadnych danych w [start, end].
+    `open`/`high`/`low`/`close` (zwracane): UNIA indeksów wszystkich symboli
+    (nie przecięcie) - WYŁĄCZNIE do run_backtest. Młodszy symbol ma wiodące
+    NaN przed swoim debiutem, wewnętrzna dziura też zostaje NaN - zero
+    ffillowania cen na tym etapie. `per_symbol` (też zwracane): ta sama
+    pobrana historia, ale KAŻDY symbol ZE SWOIM WŁASNYM, nieprzyciętym
+    indeksem - do wskaźników w strategii, patrz docstring OHLCBundle. Zgłasza
+    ValueError, gdy którykolwiek symbol nie ma żadnych danych w [start, end].
     """
     per_symbol: dict[str, pd.DataFrame] = {}
     for symbol in symbols:
@@ -127,12 +132,12 @@ def fetch_ohlc(
             )
         per_symbol[symbol] = df
 
-    common_index = per_symbol[symbols[0]].index
+    union_index = per_symbol[symbols[0]].index
     for symbol in symbols[1:]:
-        common_index = common_index.intersection(per_symbol[symbol].index)
-    common_index = common_index.sort_values()
+        union_index = union_index.union(per_symbol[symbol].index)
+    union_index = union_index.sort_values()
 
-    aligned = {s: df.loc[common_index] for s, df in per_symbol.items()}
+    aligned = {s: df.reindex(union_index) for s, df in per_symbol.items()}
 
     def _column(field: str) -> pd.DataFrame:
         return pd.concat({s: aligned[s][field] for s in symbols}, axis=1)

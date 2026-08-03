@@ -280,18 +280,45 @@ def test_fetch_ohlc_zwraca_pelny_ohlc_wszystkie_kolumny_rozne(tmp_path) -> None:
     assert (bundle.low["A"] < bundle.open["A"]).all()
 
 
-def test_fetch_ohlc_wyrownuje_symbole_do_wspolnych_dat(tmp_path) -> None:
+def test_fetch_ohlc_buduje_unie_dat_z_nan_przed_debiutem_mlodszego(tmp_path) -> None:
+    """Grid silnika to UNIA (nie przecięcie): młodszy symbol (późniejszy debiut)
+    ma NaN przed swoją pierwszą świecą, starszy - NaN po swojej ostatniej. Zero
+    ffillowania cen na tym etapie (patrz run_backtest/_shift_own_calendar)."""
     frames = {
-        "A": _ohlcv_frame("2024-01-01", 10, base=100.0),
-        "B": _ohlcv_frame("2024-01-05", 10, base=50.0),  # krótsza historia
+        "A": _ohlcv_frame("2024-01-01", 10, base=100.0),  # 01-01..01-10
+        "B": _ohlcv_frame("2024-01-05", 10, base=50.0),  # 01-05..01-14, późniejszy debiut
     }
     provider = _FakeProvider(frames)
     cache = ParquetCache(tmp_path)
 
     bundle = fetch_ohlc(provider, cache, ["A", "B"], "1d", date(2024, 1, 1), date(2024, 1, 14))
 
-    assert bundle.close.index.min() == pd.Timestamp("2024-01-05", tz="UTC")
-    assert not bundle.close.isna().any().any()
+    assert bundle.close.index.min() == pd.Timestamp("2024-01-01", tz="UTC")  # unia: od najwcześniejszego
+    assert bundle.close.index.max() == pd.Timestamp("2024-01-14", tz="UTC")
+    assert bundle.close.loc["2024-01-01":"2024-01-04", "B"].isna().all()  # przed debiutem B
+    assert bundle.close.loc["2024-01-11":"2024-01-14", "A"].isna().all()  # po ostatniej świecy A
+    assert not bundle.close.loc["2024-01-05":"2024-01-10"].isna().any().any()  # zakres nakładania - kompletny
+
+
+def test_fetch_ohlc_trzy_symbole_schodkowe_unia_obejmuje_wszystkie_debiuty(tmp_path) -> None:
+    """3 symbole o różnych, schodkowych datach debiutu - unia zaczyna się od
+    najwcześniejszej, każdy młodszy symbol ma NaN przed swoim własnym startem."""
+    frames = {
+        "A": _ohlcv_frame("2024-01-01", 5, base=100.0),  # 01-01..01-05
+        "B": _ohlcv_frame("2024-01-03", 5, base=50.0),  # 01-03..01-07
+        "C": _ohlcv_frame("2024-01-05", 5, base=20.0),  # 01-05..01-09
+    }
+    provider = _FakeProvider(frames)
+    cache = ParquetCache(tmp_path)
+
+    bundle = fetch_ohlc(provider, cache, ["A", "B", "C"], "1d", date(2024, 1, 1), date(2024, 1, 9))
+
+    assert bundle.close.index.min() == pd.Timestamp("2024-01-01", tz="UTC")
+    assert bundle.close.index.max() == pd.Timestamp("2024-01-09", tz="UTC")
+    assert len(bundle.close) == 9
+    assert not pd.isna(bundle.close.loc["2024-01-01", "A"])  # A: dane od samego startu unii
+    assert bundle.close.loc["2024-01-01":"2024-01-02", "B"].isna().all()  # przed debiutem B
+    assert bundle.close.loc["2024-01-01":"2024-01-04", "C"].isna().all()  # przed debiutem C
 
 
 def test_fetch_ohlc_brak_danych_dla_symbolu_podnosi_blad(tmp_path) -> None:
@@ -353,12 +380,15 @@ def test_fetch_ohlc_usuwa_bar_non_session_zamiast_odrzucac(tmp_path) -> None:
 
 def test_fetch_ohlc_per_symbol_nie_traci_dni_z_powodu_brakow_innego_symbolu(tmp_path) -> None:
     """Symbol A ma dziurę w środku (jeden brakujący dzień) - per_symbol['B'] (czysty)
-    MUSI zachować WSZYSTKIE swoje dni, mimo że wspólna siatka (open/close, do
-    run_backtest) traci ten dzień dla obu. Gdyby wskaźniki liczyły się na wspólnej
-    siatce zamiast per_symbol, brak jednego symbolu cicho zniekształcałby EMA/ADX
-    WSZYSTKICH pozostałych (ewm nie zna odstępów kalendarzowych)."""
+    MUSI zachować WSZYSTKIE swoje dni. Wspólna siatka (unia, do run_backtest)
+    MA obejmować dzień, którego brakuje A (bo ma go B) - z NaN dla A na tym
+    dniu, nie z usunięciem dnia dla obu. Gdyby wskaźniki liczyły się na
+    wspólnej siatce zamiast per_symbol, brak jednego symbolu cicho
+    zniekształcałby EMA/ADX WSZYSTKICH pozostałych (ewm nie zna odstępów
+    kalendarzowych)."""
     full_a = _ohlcv_frame("2024-01-01", 10, base=100.0)
-    gappy_a = full_a.drop(full_a.index[5])  # A: brakuje jednego dnia w środku
+    gap_day = full_a.index[5]
+    gappy_a = full_a.drop(gap_day)  # A: brakuje jednego dnia w środku
     full_b = _ohlcv_frame("2024-01-01", 10, base=50.0)  # B: kompletne
 
     provider = _FakeProvider({"A": gappy_a, "B": full_b})
@@ -367,8 +397,10 @@ def test_fetch_ohlc_per_symbol_nie_traci_dni_z_powodu_brakow_innego_symbolu(tmp_
     bundle = fetch_ohlc(provider, cache, ["A", "B"], "1d", date(2024, 1, 1), date(2024, 1, 10))
 
     assert len(bundle.per_symbol["B"]) == 10  # czysty symbol: zero strat przez A
-    assert len(bundle.per_symbol["A"]) == 9   # A: dokładnie swój własny brak
-    assert len(bundle.close) == 9             # wspólna siatka (silnik) traci dzień - to OK, oczekiwane
+    assert len(bundle.per_symbol["A"]) == 9  # A: dokładnie swój własny brak
+    assert len(bundle.close) == 10  # unia: dzień B nie znika, mimo że brakuje go A
+    assert pd.isna(bundle.close.loc[gap_day, "A"])  # A: NaN dokładnie na swojej dziurze
+    assert not pd.isna(bundle.close.loc[gap_day, "B"])  # B: nietknięte
 
 
 # --- integracja: pełne 11 ETF z realnego cache, koniec z blockera (status.md) ---
