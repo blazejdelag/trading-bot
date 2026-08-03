@@ -106,6 +106,29 @@ def trades_for_metrics(pf: Any) -> pd.DataFrame:
     )
 
 
+def all_trades_for_report(pf: Any) -> pd.DataFrame:
+    """Wszystkie transakcje (Open+Closed) z vectorbt - do raportu/CLI, nie do metryk
+    (metryki liczą się wyłącznie na trades_for_metrics, zamkniętych).
+
+    `status`: "Open"/"Closed" wprost z vectorbt. Dla "Open": exit_date/exit_price
+    to NaT/NaN (pozycja wciąż otwarta), `pnl` to wycena niezrealizowana
+    (mark-to-market po ostatnim close - liczy to już vectorbt).
+    """
+    rec = pf.trades.records_readable
+    return pd.DataFrame(
+        {
+            "symbol": rec["Column"].to_numpy(),
+            "status": rec["Status"].to_numpy(),
+            "entry_date": rec["Entry Timestamp"].to_numpy(),
+            "exit_date": rec["Exit Timestamp"].to_numpy(),
+            "entry_price": rec["Avg Entry Price"].to_numpy(),
+            "exit_price": rec["Avg Exit Price"].to_numpy(),
+            "qty": rec["Size"].to_numpy(),
+            "pnl": rec["PnL"].to_numpy(),
+        }
+    )
+
+
 def _equity_metrics(equity: pd.Series, trades: pd.DataFrame, ppy: int) -> dict[str, float]:
     """Komplet metryk dla jednej krzywej equity + jej transakcji."""
     return {
@@ -127,7 +150,11 @@ class BacktestSummary:
 
     `trades`: zamknięte transakcje strategii (kontrakt backtest/metrics.py -
     symbol, entry_date, exit_date, entry_price, exit_price, qty, pnl), po
-    jednym wierszu na transakcję; może być pusty, nigdy None.
+    jednym wierszu na transakcję; może być pusty, nigdy None. Wejście do metryk.
+
+    `all_trades`: WSZYSTKIE transakcje (Open+Closed), z dodatkową kolumną
+    `status` - do raportu/CLI (flaga --trades w scripts/run_strategy.py), nie
+    do metryk. `trades` to jej podzbiór (wyłącznie Closed, bez `status`).
     """
 
     strategy: dict[str, float]
@@ -135,6 +162,7 @@ class BacktestSummary:
     equity: pd.Series
     benchmark_equity: pd.Series
     trades: pd.DataFrame
+    all_trades: pd.DataFrame
 
 
 def run_strategy_backtest(
@@ -175,6 +203,7 @@ def run_strategy_backtest(
     ppy = periods_per_year(ohlc.timeframe)
     equity = pf.value()
     strat_trades = trades_for_metrics(pf)
+    strat_all_trades = all_trades_for_report(pf)
     bench_equity = buy_and_hold_equity(ohlc.close, init_cash)
     no_trades = pd.DataFrame(columns=["symbol", "pnl"])
 
@@ -184,6 +213,7 @@ def run_strategy_backtest(
         equity=equity,
         benchmark_equity=bench_equity,
         trades=strat_trades,
+        all_trades=strat_all_trades,
     )
 
 

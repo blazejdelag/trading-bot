@@ -11,6 +11,7 @@ import pytest
 from backtest.engine import CostConfig, OHLCBundle, run_backtest
 from backtest.runner import (
     BacktestSummary,
+    all_trades_for_report,
     bundle_to_data,
     buy_and_hold_equity,
     equal_weight_value_size,
@@ -122,6 +123,28 @@ def test_buy_and_hold_equity_symbol_wchodzi_na_wlasnym_debiucie_wczesniej_gotowk
     assert eq.iloc[3] == pytest.approx(105_000.0)  # B +10% na połowie portfela -> +5k
 
 
+def test_all_trades_for_report_zawiera_open_i_closed() -> None:
+    """all_trades_for_report (do CLI --trades, nie do metryk) musi pokazać
+    OBIE grupy - zamknięte i wciąż otwarte na koniec backtestu - z kolumną
+    status, w przeciwieństwie do trades_for_metrics (wyłącznie Closed)."""
+    bundle = _bundle({"A": [100.0] * 6, "B": [100.0] * 6}, periods=6)
+    idx = bundle.close.index
+    entries = _sig(["A", "B"], idx, {"A": [0], "B": [0]})
+    exits = _sig(["A", "B"], idx, {"A": [3]})  # A zamyka, B zostaje otwarte do końca
+    # size/size_type jawnie - inaczej domyślny size=inf finansuje TYLKO pierwszą
+    # kolumnę (A), a B nigdy nie otworzy pozycji (patrz sizing 1/N w run_backtest).
+    pf = run_backtest(
+        bundle, entries, exits, _ZERO_COSTS, init_cash=100_000.0,
+        size=50_000.0, size_type="Value", call_seq="auto",
+    )
+
+    trades = all_trades_for_report(pf)
+
+    assert set(trades["status"]) == {"Closed", "Open"}
+    assert (trades.loc[trades["status"] == "Open", "symbol"] == "B").all()
+    assert (trades.loc[trades["status"] == "Closed", "symbol"] == "A").all()
+
+
 def test_trades_for_metrics_tylko_zamkniete_z_kolumna_pnl() -> None:
     bundle = _bundle({"A": [100.0] * 6}, periods=6)
     idx = bundle.close.index
@@ -157,6 +180,8 @@ def test_run_strategy_backtest_zwraca_komplet_metryk_i_benchmark() -> None:
     assert summary.benchmark["num_trades"] == 0  # buy&hold nie ma transakcji
     # equity startuje od kapitału (sygnał na barze 0 -> wejście dopiero na barze 1)
     assert summary.equity.iloc[0] == pytest.approx(100_000.0)
+    assert "status" in summary.all_trades.columns
+    assert len(summary.all_trades) >= len(summary.trades)  # trades to podzbiór (wyłącznie Closed)
 
 
 def test_run_strategy_backtest_stosuje_sizing_1_na_n() -> None:
