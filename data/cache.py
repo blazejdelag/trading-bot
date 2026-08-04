@@ -112,6 +112,35 @@ def _drop_todays_incomplete_session(df: pd.DataFrame, now: datetime | None = Non
     return df[df.index.date < today_london]
 
 
+_PRICE_COLUMNS = ["open", "high", "low", "close"]
+
+
+def _drop_bars_with_nan_prices(df: pd.DataFrame) -> pd.DataFrame:
+    """Odrzuca bary z NaN w KTÓREJKOLWIEK kolumnie cenowej (open/high/low/close).
+
+    Dowód NEGATYWNY, komplementarny do _drop_todays_incomplete_session (ten
+    stosuje dowód POZYTYWNY z daty): kompletność bara nie jest funkcją jego
+    daty - dostawca potrafi zwrócić NaN cenę z realnym wolumenem dla dnia,
+    który już dawno przestał być "dziś" (zaobserwowane realnie: 2026-08-03,
+    wszystkie symbole uniwersum, volume>0 - guard daty go nie złapał, bo to
+    już nie był "dziś"). Nie dotyczy volume - samo volume==0/NaN przy
+    poprawnych cenach to inna, znana kategoria (patrz drop_nonsession_bars).
+
+    Stosowane WYŁĄCZNIE do świeżo pobranej części (provider.get_ohlcv), PRZED
+    dołączeniem do `combined`/cache.save() - bar z NaN nigdy nie trafia do
+    pliku. Świadomie NIE stosowane do już zapisanego `cached` (dane sprzed
+    tej poprawki albo z innej ścieżki zapisu) - to broni się osobno, głośno,
+    na ścieżce ODCZYTU (data/validation.py::non_positive_values ->
+    ValueError w backtest/engine.py::fetch_ohlc). Dwa NIEZALEŻNE guardy,
+    różna rola: ten tutaj chroni PRZYSZŁE zapisy (cichy self-healing -
+    dociągnięcie ponawia się przy kolejnym fetchu, aż dostawca zwróci
+    komplet), drugi wykrywa już zaszłe zatrucie cache i celowo NIE ucisza
+    tego cicho (wymaga ręcznej interwencji, żeby garbage nie zniknął bez
+    śladu).
+    """
+    return df[~df[_PRICE_COLUMNS].isna().any(axis=1)]
+
+
 def fetch_with_cache(
     provider: DataProvider,
     cache: ParquetCache,
@@ -133,6 +162,7 @@ def fetch_with_cache(
     fetched_parts: list[pd.DataFrame] = []
     for direction, s, e in missing:
         df = provider.get_ohlcv(symbol, timeframe, s, e)
+        df = _drop_bars_with_nan_prices(df)
         fetched_parts.append(df)
 
         is_proof = direction == "probe" and not df.empty and df.index.min().date() > s

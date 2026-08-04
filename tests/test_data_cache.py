@@ -6,7 +6,13 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 
-from data.cache import CacheMeta, ParquetCache, _drop_todays_incomplete_session, fetch_with_cache
+from data.cache import (
+    CacheMeta,
+    ParquetCache,
+    _drop_bars_with_nan_prices,
+    _drop_todays_incomplete_session,
+    fetch_with_cache,
+)
 
 
 def _make_frame(start: date, end: date) -> pd.DataFrame:
@@ -252,6 +258,65 @@ def test_fetch_with_cache_odrzuca_swiece_z_dzisiejsza_data_lse(tmp_path) -> None
     cached = cache.load("X", "1d")
     assert today_london not in cached.index.date
     assert yesterday in cached.index.date
+
+
+# --- guard zapisu: bar z NaN w cenie nigdy nie trafia do cache (dowód negatywny) ---
+
+
+def test_drop_bars_with_nan_prices_usuwa_bar_z_nan_w_ktorejkolwiek_cenie() -> None:
+    idx = pd.DatetimeIndex(["2024-06-10", "2024-06-11", "2024-06-12"], tz="UTC")
+    df = pd.DataFrame(
+        {"open": [1.0, float("nan"), 3.0], "high": [1.0, 2.0, 3.0], "low": [1.0, 2.0, 3.0],
+         "close": [1.0, 2.0, 3.0], "volume": [10, 20, 30]},
+        index=idx,
+    )
+
+    result = _drop_bars_with_nan_prices(df)
+
+    assert list(result.index.date) == [date(2024, 6, 10), date(2024, 6, 12)]
+
+
+def test_drop_bars_with_nan_prices_nie_rusza_zdrowego_bara_z_volume_zero() -> None:
+    """Regresja obowiązkowa: volume==0 przy poprawnych cenach (normalny rys danych
+    ETF UCITS na LSE, obrót OTC) to inna, znana kategoria - guard go nie dotyka."""
+    idx = pd.DatetimeIndex(["2024-06-10"], tz="UTC")
+    df = pd.DataFrame(
+        {"open": [1.0], "high": [1.1], "low": [0.9], "close": [1.0], "volume": [0]}, index=idx
+    )
+
+    result = _drop_bars_with_nan_prices(df)
+
+    assert len(result) == 1
+
+
+def test_fetch_with_cache_bar_z_nan_w_cenie_nie_trafia_do_cache_ani_do_wyniku(tmp_path) -> None:
+    """Dowód negatywny, komplementarny do guarda daty: bar z NaN open/high/low/close
+    i REALNYM wolumenem (zaobserwowane: 2026-08-03, nie 'dziś') nigdy nie trafia
+    ani do pliku cache, ani do zwróconego wyniku - niezależnie od jego daty."""
+    cache = ParquetCache(tmp_path)
+
+    class _NanPriceProvider:
+        def get_ohlcv(self, symbol: str, timeframe: str, start: date, end: date) -> pd.DataFrame:
+            idx = pd.DatetimeIndex(["2024-01-04", "2024-01-05", "2024-01-08"], tz="UTC")
+            return pd.DataFrame(
+                {
+                    "open": [10.0, float("nan"), 12.0],
+                    "high": [10.5, float("nan"), 12.5],
+                    "low": [9.5, float("nan"), 11.5],
+                    "close": [10.2, float("nan"), 12.2],
+                    "volume": [100, 500, 300],  # wolumen REALNY na złym barze - to nie non-session
+                },
+                index=idx,
+            )
+
+    df = fetch_with_cache(_NanPriceProvider(), cache, "X", "1d", date(2024, 1, 4), date(2024, 1, 8))
+
+    assert date(2024, 1, 5) not in df.index.date  # bar z NaN zniknął ze zwróconego wyniku
+    assert len(df) == 2
+
+    cached = cache.load("X", "1d")
+    assert date(2024, 1, 5) not in cached.index.date  # ...i nigdy nie trafił do pliku cache
+    assert len(cached) == 2
 
 
 # --- wpięcie repair_ohlcv: wynik naprawiony, plik cache zostaje surowy ---
