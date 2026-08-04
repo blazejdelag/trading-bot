@@ -315,5 +315,47 @@ użytkownika, 1:1 z opisem, z commitem po każdym kawałku.
   ostatniego wiersza `close` wtedy też wychodzi NaN (nie 0, mimo że raport
   CLI to sumuje jako 0.00 - `sum(skipna=True)` na samych NaN). Cache
   wyczyszczony ręcznie z tego wiersza podczas tej sesji
+## Etap 4, krok 1 — domknięcia po odbudowie (test coverage + guard NaN)
+- [x] luka w pokryciu potwierdzona: żaden test nie przepuszczał symbolu z
+  WIODĄCYM blokiem NaN (późny debiut, kształt entries/exits jaki produkuje
+  runner.reindex(fill_value=False)) przez pełny run_backtest - istniejące
+  testy kalendarza własnego (_shift_own_calendar) sprawdzały wyłącznie
+  wewnętrzną dziurę. Dopisany test: dtype bool (nie object - PUŁAPKA DTYPE
+  w strategies/trend.py), zero zleceń przed debiutem, brak wyjątku -
+  pytest 155→**156/156**, zgodne z liczbą sprzed utraty
+- [x] przyczyna źródłowa świecy 2026-08-03 (NaN OHLC, volume>0) w cache mimo
+  guarda z Etapu 3: dwa NIEZALEŻNE powody, oba w rodzinie "porównanie z
+  wartością nie łapie NaN" (`NaN <= 0` → `False` w pandas):
+  1. jedyny guard NA ŚCIEŻCE ZAPISU (`_drop_todays_incomplete_session`) to
+     dowód POZYTYWNY z DATY (bar kompletny, gdy przestaje być "dziś"), nie
+     guard WARTOŚCI - 2026-08-03 nie było "dziś" (fetch szedł z
+     `date.today()`=2026-08-04), więc guard się nie odpalił, mimo że dane
+     były niekompletne. Data ≠ kompletność
+  2. `drop_nonsession_bars` (open<=0∧volume==0) i `validate_ohlcv
+     .non_positive_values` (col<=0, na ścieżce ODCZYTU, w `fetch_ohlc`) są
+     zbudowane na `<=0` - strukturalnie ślepe na NaN niezależnie od tego,
+     na której ścieżce by stały
+- [x] naprawa - DWA guardy, różna rola, NIE alternatywa (Etap 8: codzienny
+  fetch bez nadzoru):
+  - **odczyt** (`data/validation.py::validate_ohlcv`): predykat
+    `non_positive_values` rozszerzony na `<=0 LUB isna()` - łapie GŁOŚNO
+    (ValueError w `fetch_ohlc`) każdy bad bar, który mimo wszystko trafił
+    do danych, w tym legacy (już zapisany przed tą poprawką) - świadomie
+    NIE ucisza tego cicho, wymaga zauważenia
+  - **zapis** (`data/cache.py::_drop_bars_with_nan_prices`, nowa,
+    dowód NEGATYWNY): bar z NaN w KTÓREJKOLWIEK z open/high/low/close
+    (nie volume - to inna, znana kategoria) nigdy nie trafia do pliku
+    cache - stosowany wyłącznie do świeżo pobranej części, PRZED
+    `cache.save()`. Self-healing: dociągnięcie ponawia się przy kolejnym
+    fetchu, aż dostawca zwróci komplet - bez tego każdy kolejny run na
+    zatrutym cache rzucałby ValueError w nieskończoność (sprzeczne z
+    Bramką 1: 0 interwencji przez 4 tygodnie)
+- [x] testy: 6 nowych (drop_bars_with_nan_prices: usuwa NaN + nie rusza
+  volume==0; fetch_with_cache: bad bar ani do cache ani do wyniku;
+  validate_ohlcv: NaN → non_positive_values + regresja volume==0
+  niezmieniona; fetch_ohlc: legacy NaN już w cache → ValueError przy
+  odczycie) - pytest 156→**162/162 zielonych**, zero czerwonych
+- [x] zweryfikowane: przebieg kontrolny (2008-01-02..2026-07-17, 37
+  transakcji, 32C+5O) niezmieniony po obu guardach
 ## Blockery
 brak
