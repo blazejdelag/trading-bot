@@ -21,7 +21,7 @@ from backtest.engine import (
     run_backtest,
 )
 from config.loader import load_settings
-from data.cache import ParquetCache
+from data.cache import CacheMeta, ParquetCache
 from data.providers import YFinanceProvider
 
 _ZERO_COSTS = CostConfig(min_commission_gbp=0.0, spread_pct=0.0, slippage_pct=0.0)
@@ -474,6 +474,26 @@ def test_fetch_ohlc_odrzuca_niedodatnie_ceny(tmp_path) -> None:
 
     provider = _FakeProvider({"A": bad})
     cache = ParquetCache(tmp_path)
+
+    with pytest.raises(ValueError, match="niedodatnie"):
+        fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
+
+
+def test_fetch_ohlc_odrzuca_nan_w_cenach_juz_zapisanego_bara(tmp_path) -> None:
+    """Guard ODCZYTU, NIEZALEŻNY od guarda zapisu (data/cache.py::_drop_bars_with_nan_prices):
+    bar z NaN, który JUŻ jest w pliku cache (dane sprzed poprawki albo z innej
+    ścieżki zapisu niż fetch_with_cache), musi głośno wywalić ValueError - nie
+    może zniknąć bez śladu. Zakres w całości pokryty przez pre-populated cache
+    (provider nigdy nie jest wołany) - symuluje realny scenariusz: legacy dana
+    już na dysku (patrz incydent 2026-08-03, status.md)."""
+    cache = ParquetCache(tmp_path)
+    bad = _ohlcv_frame("2024-01-01", 5, base=100.0)
+    for col in ("open", "high", "low", "close"):
+        bad.iloc[2, bad.columns.get_loc(col)] = float("nan")  # wolumen realny, nietknięty
+    cache.save("A", "1d", bad)
+    cache.save_meta("A", "1d", CacheMeta(first_available=date(2024, 1, 1)))
+
+    provider = _FakeProvider({})  # nie powinien być w ogóle wywołany - cache kompletny
 
     with pytest.raises(ValueError, match="niedodatnie"):
         fetch_ohlc(provider, cache, ["A"], "1d", date(2024, 1, 1), date(2024, 1, 5))
