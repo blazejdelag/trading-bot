@@ -129,6 +129,38 @@ def test_validate_ohlcv_bar_non_session_trafia_do_dropped_nonsessions_nie_do_non
     assert report.is_valid  # non-session celowo pominięte, jak repairs
 
 
+def test_validate_ohlcv_nan_w_cenie_trafia_do_non_positive_values() -> None:
+    """NaN <= 0 to False w pandas - guard oparty wyłącznie na porównaniu byłby
+    ślepy na NaN (zaobserwowane realnie: dostawca zwrócił NaN open/high/low/close
+    przy realnym wolumenie - patrz data/cache.py::_drop_bars_with_nan_prices)."""
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "open"] = float("nan")  # volume niezmieniony, dodatni
+
+    report = validate_ohlcv(df)
+
+    assert ts not in report.dropped_nonsessions  # NaN != open<=0 - to nie non-session
+    assert (ts, "open") in report.non_positive_values
+    assert not report.is_valid
+
+
+def test_validate_ohlcv_volume_zero_z_poprawnymi_cenami_nie_zmienia_sie() -> None:
+    """Regresja obowiązkowa: rozszerzenie predykatu o isna() nie może ruszyć
+    istniejącego zachowania dla zdrowego bara z volume==0 (normalny rys danych
+    ETF UCITS na LSE, obrót OTC) - ceny zostają poza non_positive_values."""
+    df = _valid_frame()
+    ts = df.index[0]
+    df.loc[ts, "volume"] = 0  # ceny poprawne, tylko brak obrotu
+
+    report = validate_ohlcv(df)
+
+    assert (ts, "volume") in report.non_positive_values  # jak dotychczas (0<=0)
+    assert (ts, "open") not in report.non_positive_values
+    assert (ts, "high") not in report.non_positive_values
+    assert (ts, "low") not in report.non_positive_values
+    assert (ts, "close") not in report.non_positive_values
+
+
 def test_validate_ohlcv_open_zero_z_wolumenem_dodatnim_zostaje_w_non_positive_values() -> None:
     """Realne uszkodzenie ceny na barze z faktycznym obrotem (volume>0) - NIE jest
     non-session, zostaje w non_positive_values jak dotychczas (is_valid=False)."""

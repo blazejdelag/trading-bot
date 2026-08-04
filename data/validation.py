@@ -27,6 +27,15 @@ class ValidationReport:
     `is_valid` - to znany, obsłużony rys danych, nie defekt. `non_positive_values`
     jest liczone PO usunięciu tych barów, więc nie zawiera ich - bar open<=0 z
     volume>0 (realne uszkodzenie) nadal trafia do non_positive_values jak dotychczas.
+
+    Predykat `non_positive_values` to `<=0` LUB `isna()` (nie samo `<=0`):
+    `NaN <= 0` daje w pandas `False`, więc guard oparty wyłącznie na
+    porównaniu byłby na NaN strukturalnie ślepy - zaobserwowane realnie
+    (2026-08-03, wszystkie symbole uniwersum): dostawca zwrócił NaN
+    open/high/low/close przy realnym wolumenie, bar nie był "dziś", więc
+    guard daty na ścieżce zapisu (data/cache.py::_drop_todays_incomplete_session)
+    też go nie złapał - to on dostał wtedy tę samą łatkę (dowód negatywny
+    zamiast/obok dowodu pozytywnego z daty).
     """
 
     symbol: str
@@ -83,10 +92,14 @@ def validate_ohlcv(
 
     without_nonsessions, dropped_nonsessions = drop_nonsession_bars(df)
 
+    # <=0 LUB isna(): samo <=0 nie złapie NaN (NaN <= 0 to False w pandas) -
+    # patrz docstring ValidationReport.non_positive_values.
     non_positive_values = [
         (ts, col)
         for col in REQUIRED_COLUMNS
-        for ts in without_nonsessions.index[without_nonsessions[col] <= 0]
+        for ts in without_nonsessions.index[
+            (without_nonsessions[col] <= 0) | without_nonsessions[col].isna()
+        ]
     ]
 
     repaired_df, repairs = repair_ohlcv(without_nonsessions, tolerance=tolerance)
